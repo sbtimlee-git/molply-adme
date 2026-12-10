@@ -482,3 +482,105 @@ def render_diff_svg(
     except Exception:
         pass
     return render_mol_svg(candidate_smiles, size=size)
+
+
+def build_molfile_and_highlights(
+    canonical_smiles: str,
+    liability_atoms: Dict[str, List[int]],
+    locked_atoms: Optional[List[int]] = None,
+) -> Tuple[str, Dict[int, str]]:
+    """
+    Build a 2D V2000 MOLfile whose 0-based atom indices match `canonical_smiles` RDKit atom order,
+    along with hex highlight colors for bidirectional rendering inside ChemSketch.
+    """
+    mol = Chem.MolFromSmiles(canonical_smiles)
+    if mol is None:
+        return "", {}
+    mol = Chem.RemoveHs(mol)
+    rdDepictor.Compute2DCoords(mol)
+    molblock = Chem.MolToMolBlock(mol)
+
+    hl: Dict[int, str] = {}
+    for idx in liability_atoms.get("metabolic_soft_spot", []):
+        hl[int(idx)] = "#ea580c"  # Amber/Orange: CYP metabolic soft spot
+    for idx in liability_atoms.get("herg_basic_center", []):
+        hl[int(idx)] = "#9333ea"  # Purple: hERG basic amine center
+    for idx in liability_atoms.get("pains_brenk", []):
+        hl[int(idx)] = "#dc2626"  # Red: PAINS/Brenk structural alert
+    for idx in locked_atoms or []:
+        hl[int(idx)] = "#2563eb"  # Blue: Locked core scaffold atom
+    return molblock, hl
+
+
+def map_molfile_atoms_to_canonical(
+    molfile: str,
+    selected_indices: List[int],
+) -> Tuple[List[int], Optional[str]]:
+    """
+    Map 0-based atom indices selected inside ChemSketch (aligned with its exported V2000 MOLfile)
+    onto canonical SMILES atom indices for exact Scaffold Lock, and extract a subfragment SMILES if connected.
+    """
+    if not molfile or not selected_indices:
+        return [], None
+    mol = Chem.MolFromMolBlock(molfile, removeHs=False)
+    if mol is None:
+        return [], None
+
+    # Tag selected atoms with unique atom-map numbers so canonicalization tracks them unambiguously
+    sel_set = {int(i) for i in selected_indices if 0 <= int(i) < mol.GetNumAtoms()}
+    if not sel_set:
+        return [], None
+
+    tagged = Chem.Mol(mol)
+    for idx in sel_set:
+        tagged.GetAtomWithIdx(idx).SetAtomMapNum(900 + idx)
+
+    lfc = rdMolStandardize.LargestFragmentChooser()
+    tagged = lfc.choose(tagged)
+    tagged = Chem.RemoveHs(tagged)
+
+    # Extract mapped indices in RDKit canonical SMILES order
+    tagged_smi = Chem.MolToSmiles(tagged, isomericSmiles=True)
+    re_mol = Chem.MolFromSmiles(tagged_smi)
+    if re_mol is None:
+        return [], None
+
+    # Now compute canonical clean molecule and align via atom-map stripping + substructure order
+    # Cleanest reliable way: strip maps on `re_mol` keeping exact atom order via MolToSmiles -> MolFromSmiles
+    clean_mol = Chem.Mol(re_mol)
+    selected_on_re: set[int] = set()
+    for a in clean_mol.GetAtoms():
+        if a.GetAtomMapNum() >= 900:
+            selected_on_re.add(a.GetIdx())
+            a.SetAtomMapNum(0)
+
+    # Extract subfragment SMILES for human-readable confirmation if >=2 selected atoms
+    frag_smiles: Optional[str] = None
+    if len(selected_on_re) >= 2:
+        try:
+            frag_smiles = Chem.MolFragmentToSmiles(
+                clean_mol,
+                atomsToUse=sorted(selected_on_re),
+                canonical=True,
+                isomericSmiles=False,
+            )
+        except Exception:
+            frag_smiles = None
+
+    canon_smi = Chem.MolToSmiles(clean_mol, isomericSmiles=True)
+    canon_mol = Chem.MolFromSmiles(canon_smi)
+    if canon_mol is None:
+        return sorted(selected_on_re), frag_smiles
+
+    # Map clean_mol indices -> canon_mol indices using RDKit's _smilesAtomOutputOrder
+    try:
+        order_str = clean_mol.GetProp("_smilesAtomOutputOrder")
+        order = [int(x) for x in order_str.strip("[] ").split(",") if x.strip()]
+        # order[new_idx] = old_idx
+        mapped = [new_idx for new_idx, old_idx in enumerate(order) if old_idx in selected_on_re]
+        if mapped:
+            return sorted(mapped), frag_smiles
+    except Exception:
+        pass
+
+    return sorted(selected_on_re), frag_smiles

@@ -32,24 +32,31 @@ def render_chemsketch(
     smiles: Optional[str] = None,
     molfile: Optional[str] = None,
     name: Optional[str] = None,
+    host_label: str = "ADME Studio 적용",
+    atom_highlights: Optional[Dict[int, str]] = None,
     height: int = 620,
     key: str = "adme_chemsketch",
 ) -> Optional[Dict[str, Any]]:
     """
-    Render the embedded ChemSketch 2D chemical editor.
-    Returns ExportPayload dict (`{smiles, molfile, sdf, formula, molecularWeight, exactMass, name, json}`)
-    whenever the user clicks the export/apply button inside ChemSketch.
-    Falls back to an iframe pointing to GitHub Pages if local `sketcher_dist/` has not been synced.
+    Render the embedded ChemSketch 2D chemical editor with bidirectional support:
+    - Host -> ChemSketch: `smiles`/`molfile`, `hostLabel`, and `atomHighlights` (color-coded ADME liabilities)
+    - ChemSketch -> Host: ExportPayload dict including `smiles`, `molfile`, `sdf`, and `selectedAtomIndices` (visual Scaffold Lock)
     """
     comp = _get_component()
     if comp is not None:
-        kwargs: Dict[str, Any] = {"height": int(height), "key": key}
-        if smiles:
-            kwargs["smiles"] = smiles
+        kwargs: Dict[str, Any] = {
+            "height": int(height),
+            "hostLabel": host_label,
+            "key": key,
+        }
         if molfile:
             kwargs["molfile"] = molfile
+        elif smiles:
+            kwargs["smiles"] = smiles
         if name:
             kwargs["name"] = name
+        if atom_highlights:
+            kwargs["atomHighlights"] = {str(k): str(v) for k, v in atom_highlights.items()}
         val = comp(**kwargs)
         if isinstance(val, dict) and val.get("smiles"):
             return val

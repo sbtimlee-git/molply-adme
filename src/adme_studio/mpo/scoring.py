@@ -205,6 +205,7 @@ def optimize_molecule(
     target_categories: Optional[Sequence[str]] = None,
     locked_smarts: Optional[str] = None,
     locked_atom_indices: Optional[Sequence[int]] = None,
+    include_mmp: bool = True,
     max_candidates: int = 45,
     max_sa_score: float = 6.0,
     top_k: int = 15,
@@ -213,9 +214,11 @@ def optimize_molecule(
     End-to-end ADME Lead Optimization pipeline:
     1. Predict & diagnose Parent ADME profile
     2. Auto-select bottleneck categories if not explicitly provided
-    3. Generate SMARTS medicinal chemistry modifications respecting Scaffold Lock
+    3. Generate SMARTS + Empirical MMP Bioisostere modifications respecting Scaffold Lock
     4. Batch-repredict ADME + MPO scores and rank candidates against Parent
     """
+    from adme_studio.transform.mmp_engine import generate_mmp_modifications
+
     t0 = time.perf_counter()
     predictor = ADMEPredictor(backend=backend)
     parent_report = predictor.predict_single(smiles=parent_smiles, name=parent_name, tpp=tpp, ph=ph)
@@ -226,14 +229,31 @@ def optimize_molecule(
     else:
         chosen_cats = list(target_categories)
 
+    mmp_budget = max(10, max_candidates // 2) if include_mmp else 0
+    smarts_budget = max_candidates - (mmp_budget // 2)
+
     raw_mods = generate_modifications(
         parent_smiles=parent_report.smiles,
         target_categories=chosen_cats,
         locked_smarts=locked_smarts,
         locked_atom_indices=locked_atom_indices,
-        max_candidates=max_candidates,
+        max_candidates=smarts_budget,
         max_sa_score=max_sa_score,
     )
+
+    mmp_evidence_map: Dict[str, Dict[str, object]] = {}
+    if include_mmp and len(raw_mods) < max_candidates:
+        existing_smis = {m.smiles for m in raw_mods}
+        mmp_mods, mmp_evidence_map = generate_mmp_modifications(
+            parent_smiles=parent_report.smiles,
+            target_categories=chosen_cats,
+            locked_smarts=locked_smarts,
+            locked_atom_indices=locked_atom_indices,
+            existing_smiles=existing_smis,
+            max_candidates=max(8, max_candidates - len(raw_mods)),
+            max_sa_score=max_sa_score,
+        )
+        raw_mods = raw_mods + mmp_mods
 
     if not raw_mods:
         return OptimizationResult(
@@ -254,6 +274,7 @@ def optimize_molecule(
         delta_mpo = round(rep.mpo_score - parent_report.mpo_score, 1)
         deltas, improved, tradeoffs = _summarize_deltas(parent_report, rep)
         sim = compute_tanimoto(parent_report.smiles, rep.smiles)
+        ev = mmp_evidence_map.get(mod.smiles)
         ranked.append(
             ModificationCandidate(
                 name=mod.rule_name,
@@ -263,6 +284,8 @@ def optimize_molecule(
                 category=mod.category,
                 strategy_tag=mod.strategy_tag,
                 rationale=mod.rationale,
+                source_engine=str(ev["source"]) if ev else "SMARTS",
+                mmp_evidence=ev,
                 report=rep,
                 delta_mpo=delta_mpo,
                 delta_metrics=deltas,

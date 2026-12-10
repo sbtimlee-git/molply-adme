@@ -225,34 +225,77 @@ def _predict_rdkit_empirical_single(
 
 
 def _map_admet_ai_row(row: Dict[str, float], fallback: Dict[str, ADMEEndpointResult]) -> Dict[str, ADMEEndpointResult]:
-    """Map ADMET-AI output columns onto the unified ADMEEndpointResult dictionary."""
+    """Map ADMET-AI 2.x output columns + DrugBank approved percentiles onto unified ADMEEndpointResult dict."""
     out = dict(fallback)
     src = "admet_ai"
 
-    def _put(key: str, col: str, category: str, label: str, unit: str, is_prob: bool, direction: str, status_fn, ideal: str, scale: float = 1.0):
+    def _put(
+        key: str,
+        col: str,
+        category: str,
+        label: str,
+        unit: str,
+        is_prob: bool,
+        direction: str,
+        status_fn,
+        ideal: str,
+        clamp_min: Optional[float] = None,
+        clamp_max: Optional[float] = None,
+    ):
         if col in row and row[col] is not None and not math.isnan(float(row[col])):
-            val = round(float(row[col]) * scale, 3 if is_prob else 2)
+            raw_v = float(row[col])
+            if clamp_min is not None:
+                raw_v = max(clamp_min, raw_v)
+            if clamp_max is not None:
+                raw_v = min(clamp_max, raw_v)
+            val = round(raw_v, 3 if is_prob else 2)
+            pct_col = f"{col}_drugbank_approved_percentile"
+            pct_val = None
+            if pct_col in row and row[pct_col] is not None and not math.isnan(float(row[pct_col])):
+                pct_val = round(float(row[pct_col]), 1)
             out[key] = ADMEEndpointResult(
-                key=key, category=category, label=label, value=val, unit=unit,
-                is_probability=is_prob, direction=direction, status=status_fn(val),
-                ideal_range=ideal, source=src,
+                key=key,
+                category=category,
+                label=label,
+                value=val,
+                unit=unit,
+                is_probability=is_prob,
+                direction=direction,
+                status=status_fn(val),
+                ideal_range=ideal,
+                source=src,
+                drugbank_percentile=pct_val,
             )
 
     _put("solubility_logs", "Solubility_AqSolDB", "Absorption", "수용해도 (LogS, AqSolDB)", "log mol/L", False, "higher_better", lambda v: _status_higher_better(v, -4.0, -5.5), "> -4.0")
+    _put("lipophilicity_logd", "Lipophilicity_AstraZeneca", "Absorption", "지용성 (LogD7.4, AZ)", "logD", False, "range", lambda v: _status_for_range(v, 0.5, 3.5, -0.5, 4.5), "0.5 ~ 3.5")
     _put("caco2", "Caco2_Wang", "Absorption", "Caco-2 막 투과도 (log Papp)", "log cm/s", False, "higher_better", lambda v: _status_higher_better(v, -5.15, -5.6), "> -5.15")
+    _put("pampa", "PAMPA_NCATS", "Absorption", "PAMPA 수동 투과도", "prob", True, "higher_better", lambda v: _status_higher_better(v, 0.60, 0.35), "≥ 0.60")
     _put("hia", "HIA_Hou", "Absorption", "장 흡수 확률 (HIA)", "prob", True, "higher_better", lambda v: _status_higher_better(v, 0.70, 0.45), "≥ 0.70")
     _put("bioavailability", "Bioavailability_Ma", "Absorption", "경구 생체이용률 (F20%)", "prob", True, "higher_better", lambda v: _status_higher_better(v, 0.60, 0.40), "≥ 0.60")
     _put("pgp_substrate", "Pgp_Broccatelli", "Absorption", "P-gp 저해/배출 위험", "prob", True, "lower_better", lambda v: _status_lower_better(v, 0.40, 0.65), "≤ 0.40")
+
     _put("bbb", "BBB_Martins", "Distribution", "뇌혈관장벽 투과도 (BBB)", "prob", True, "higher_better", lambda v: _status_higher_better(v, 0.60, 0.35), "CNS: ≥ 0.60")
-    _put("ppb", "PPBR_AZ", "Distribution", "혈장단백결합률 (PPB)", "%", False, "lower_better", lambda v: _status_lower_better(v, 85.0, 95.0), "< 90%")
+    _put("ppb", "PPBR_AZ", "Distribution", "혈장단백결합률 (PPB)", "%", False, "lower_better", lambda v: _status_lower_better(v, 85.0, 95.0), "< 90%", clamp_min=0.0, clamp_max=100.0)
+    _put("vdss", "VDss_Lombardo", "Distribution", "분포용적 (VDss)", "L/kg", False, "range", lambda v: _status_for_range(v, 0.2, 10.0, 0.05, 20.0), "0.2 ~ 10 L/kg", clamp_min=0.04)
+
     _put("cyp3a4_inh", "CYP3A4_Veith", "Metabolism", "CYP3A4 저해 위험", "prob", True, "lower_better", lambda v: _status_lower_better(v, 0.35, 0.60), "≤ 0.35")
     _put("cyp2d6_inh", "CYP2D6_Veith", "Metabolism", "CYP2D6 저해 위험", "prob", True, "lower_better", lambda v: _status_lower_better(v, 0.35, 0.60), "≤ 0.35")
     _put("cyp2c9_inh", "CYP2C9_Veith", "Metabolism", "CYP2C9 저해 위험", "prob", True, "lower_better", lambda v: _status_lower_better(v, 0.35, 0.60), "≤ 0.35")
-    _put("clearance_hep", "Clearance_Hepatocyte_AZ", "Excretion", "간세포 청소율 (CL_hep)", "uL/min/1e6", False, "lower_better", lambda v: _status_lower_better(v, 30.0, 60.0), "≤ 30")
-    _put("half_life", "Half_Life_Obach", "Excretion", "반감기 (t1/2)", "hr", False, "higher_better", lambda v: _status_higher_better(v, 4.0, 2.0), "≥ 4.0 hr")
+    _put("cyp2c19_inh", "CYP2C19_Veith", "Metabolism", "CYP2C19 저해 위험", "prob", True, "lower_better", lambda v: _status_lower_better(v, 0.35, 0.60), "≤ 0.35")
+    _put("cyp1a2_inh", "CYP1A2_Veith", "Metabolism", "CYP1A2 저해 위험", "prob", True, "lower_better", lambda v: _status_lower_better(v, 0.35, 0.60), "≤ 0.35")
+    _put("cyp3a4_sub", "CYP3A4_Substrate_CarbonMangels", "Metabolism", "CYP3A4 기질 확률", "prob", True, "lower_better", lambda v: _status_lower_better(v, 0.45, 0.70), "≤ 0.45")
+    _put("cyp2d6_sub", "CYP2D6_Substrate_CarbonMangels", "Metabolism", "CYP2D6 기질 확률", "prob", True, "lower_better", lambda v: _status_lower_better(v, 0.45, 0.70), "≤ 0.45")
+
+    _put("clearance_hep", "Clearance_Hepatocyte_AZ", "Excretion", "간세포 청소율 (CL_hep)", "uL/min/1e6", False, "lower_better", lambda v: _status_lower_better(v, 30.0, 60.0), "≤ 30", clamp_min=0.1)
+    _put("clearance_mic", "Clearance_Microsome_AZ", "Excretion", "미세소체 청소율 (CL_mic)", "mL/min/g", False, "lower_better", lambda v: _status_lower_better(v, 25.0, 55.0), "≤ 25", clamp_min=0.1)
+    _put("half_life", "Half_Life_Obach", "Excretion", "반감기 (t1/2)", "hr", False, "higher_better", lambda v: _status_higher_better(v, 4.0, 2.0), "≥ 4.0 hr", clamp_min=0.1)
+
     _put("herg", "hERG", "Toxicity", "hERG 심장독성 위험", "prob", True, "lower_better", lambda v: _status_lower_better(v, 0.30, 0.55), "≤ 0.30")
     _put("ames", "AMES", "Toxicity", "AMES 변이원성 위험", "prob", True, "lower_better", lambda v: _status_lower_better(v, 0.30, 0.55), "≤ 0.30")
     _put("dili", "DILI", "Toxicity", "DILI 간독성 위험", "prob", True, "lower_better", lambda v: _status_lower_better(v, 0.35, 0.60), "≤ 0.35")
+    _put("clintox", "ClinTox", "Toxicity", "임상 독성 위험 (ClinTox)", "prob", True, "lower_better", lambda v: _status_lower_better(v, 0.30, 0.55), "≤ 0.30")
+    _put("ld50", "LD50_Zhu", "Toxicity", "급성 독성 (LD50)", "log mol/kg", False, "higher_better", lambda v: _status_higher_better(v, 2.5, 2.0), "≥ 2.5")
     return out
 
 

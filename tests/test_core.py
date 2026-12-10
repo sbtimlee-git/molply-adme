@@ -1,17 +1,35 @@
-"""Core unit tests for ADME Studio (standardization, pH ionization, ADME prediction, SMARTS optimization, scaffold lock)."""
+"""Core unit & integration tests for ADME Studio (RDKit, Dimorphite-DL, ADMET-AI, SMARTS, Empirical MMP, ChemSketch bridge)."""
 
 from __future__ import annotations
 
-from adme_studio.adme import ADMEPredictor
+from rdkit import Chem
+from rdkit.Chem import AllChem
+
+from adme_studio.adme import ADMEPredictor, is_admet_ai_available
 from adme_studio.core.models import TargetProfilePreset
 from adme_studio.integrations import get_dockstudio_status, has_local_chemsketch_dist
-from adme_studio.ligand import compute_physchem, render_diff_svg, render_mol_svg, standardize_smiles
+from adme_studio.ligand import (
+    build_molfile_and_highlights,
+    compute_physchem,
+    map_molfile_atoms_to_canonical,
+    render_diff_svg,
+    render_mol_svg,
+    standardize_smiles,
+)
 from adme_studio.mpo import optimize_molecule
-from adme_studio.transform import generate_modifications
+from adme_studio.transform import EMPIRICAL_MMP_RULES, MEDCHEM_RULES, generate_mmp_modifications, generate_modifications
+
+
+def test_all_smarts_and_mmp_rules_compile():
+    bad_smarts = [r.id for r in MEDCHEM_RULES if AllChem.ReactionFromSmarts(r.smarts) is None]
+    bad_mmp = [r.id for r in EMPIRICAL_MMP_RULES if AllChem.ReactionFromSmarts(r.smarts) is None]
+    assert bad_smarts == []
+    assert bad_mmp == []
+    assert len(MEDCHEM_RULES) >= 35
+    assert len(EMPIRICAL_MMP_RULES) >= 18
 
 
 def test_standardize_and_physchem_with_salt_stripping():
-    # Aspirin sodium salt -> strips Na+ and keeps aspirin core
     _, canon = standardize_smiles("CC(=O)Oc1ccccc1C(=O)[O-].[Na+]")
     assert "[Na+]" not in canon
     pc = compute_physchem("CC(=O)Oc1ccccc1C(=O)O", ph=7.4)
@@ -20,12 +38,10 @@ def test_standardize_and_physchem_with_salt_stripping():
     assert pc.lipinski_pass is True
     assert 1.0 <= pc.sa_score <= 10.0
     assert len(pc.microstates) >= 1
-    # Aspirin carboxylic acid should be deprotonated (-1) at pH 7.4
     assert pc.net_charge_ph74 == -1
 
 
 def test_adme_prediction_and_bottleneck_diagnosis():
-    # Lipophilic basic amine lead -> should trigger lipophilicity / solubility / hERG or metabolism issues
     smi = "Cc1ccc(NC(=O)c2ccc(CN3CCN(C)CC3)cc2)cc1"
     report = ADMEPredictor(backend="rdkit_empirical").predict_single(
         smiles=smi,
@@ -40,6 +56,23 @@ def test_adme_prediction_and_bottleneck_diagnosis():
     assert len(report.issues) >= 1
 
 
+def test_admet_ai_deep_learning_backend_with_drugbank_percentiles():
+    assert is_admet_ai_available() is True
+    smi = "Cc1ccc(NC(=O)c2ccc(CN3CCN(C)CC3)cc2)cc1"
+    report = ADMEPredictor(backend="admet_ai").predict_single(
+        smiles=smi,
+        name="ImatinibLike",
+        tpp=TargetProfilePreset.ORAL,
+    )
+    assert report.backend == "admet_ai"
+    assert report.endpoints["herg"].source == "admet_ai"
+    assert report.endpoints["herg"].value > 0.5  # Known high hERG liability caught by ADMET-AI
+    assert report.endpoints["herg"].drugbank_percentile is not None
+    assert "lipophilicity_logd" in report.endpoints
+    assert "clintox" in report.endpoints
+    assert report.endpoints["half_life"].value >= 0.1
+
+
 def test_nitro_aniline_alerts_and_removal_rules():
     smi = "Nc1ccc(Cc2ccc([N+](=O)[O-])cc2)cc1"
     report = ADMEPredictor(backend="rdkit_empirical").predict_single(smi)
@@ -52,13 +85,10 @@ def test_nitro_aniline_alerts_and_removal_rules():
 
 
 def test_scaffold_lock_preserves_protected_substructure():
-    # Amide core must remain untouched when locked
     smi = "CC(C)(C)c1ccc(NC(=O)c2ccc(Cl)cc2)cc1"
     locked = "c1ccc(NC(=O)c2ccccc2)cc1"
     mods = generate_modifications(smi, target_categories=["lipophilicity", "metabolism"], locked_smarts=locked)
     assert len(mods) >= 1
-    from rdkit import Chem
-
     patt = Chem.MolFromSmarts(locked)
     for m in mods:
         mol = Chem.MolFromSmiles(m.smiles)
@@ -66,17 +96,40 @@ def test_scaffold_lock_preserves_protected_substructure():
         assert mol.HasSubstructMatch(patt)
 
 
-def test_end_to_end_optimization_and_svg_diff():
+def test_empirical_mmp_bioisostere_generation_and_evidence():
+    smi = "Cc1ccc(NC(=O)c2ccc(CN3CCN(C)CC3)cc2)cc1"
+    mmp_mods, evidence = generate_mmp_modifications(smi, target_categories=["herg", "solubility", "lipophilicity"])
+    assert len(mmp_mods) >= 3
+    first_smi = mmp_mods[0].smiles
+    assert first_smi in evidence
+    assert evidence[first_smi]["source"] == "MMP-Empirical"
+    assert int(evidence[first_smi]["pair_count"]) > 100
+
+
+def test_bidirectional_chemsketch_molfile_highlights_and_visual_lock():
+    smi = "Cc1ccc(NC(=O)c2ccc(CN3CCN(C)CC3)cc2)cc1"
+    report = ADMEPredictor(backend="rdkit_empirical").predict_single(smi)
+    molblock, hl = build_molfile_and_highlights(report.smiles, report.liability_atoms, locked_atoms=[0, 1, 2])
+    assert "V2000" in molblock
+    assert hl[0] == "#2563eb"
+
+    mapped, frag = map_molfile_atoms_to_canonical(molblock, [0, 1, 2, 3])
+    assert len(mapped) == 4
+    assert frag is not None and len(frag) >= 2
+
+
+def test_end_to_end_optimization_with_mmp_and_svg_diff():
     smi = "CC(C)(C)c1ccc(NC(=O)c2ccc(Cl)cc2)cc1"
     opt = optimize_molecule(
         parent_smiles=smi,
         tpp=TargetProfilePreset.ORAL,
         backend="rdkit_empirical",
-        top_k=10,
+        include_mmp=True,
+        top_k=12,
     )
-    assert opt.total_generated >= 3
-    assert len(opt.candidates) >= 3
-    # Top ranked candidate should improve MPO over this very lipophilic parent
+    assert opt.total_generated >= 6
+    assert len(opt.candidates) >= 5
+    assert any(c.source_engine == "MMP-Empirical" for c in opt.candidates)
     assert opt.candidates[0].delta_mpo > 0
     assert opt.candidates[0].rank == 1
 

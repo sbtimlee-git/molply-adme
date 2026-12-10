@@ -72,6 +72,7 @@ class ADMEEndpointResult(BaseModel):
     status: str = "pass"  # "pass" | "warn" | "fail"
     ideal_range: str = ""
     source: str = "rdkit_empirical"
+    drugbank_percentile: Optional[float] = None
 
 
 class DiagnosticIssue(BaseModel):
@@ -115,6 +116,8 @@ class ModificationCandidate(BaseModel):
     category: str
     strategy_tag: str
     rationale: str
+    source_engine: str = "SMARTS"  # "SMARTS" | "MMP-Empirical" | "mmpdb"
+    mmp_evidence: Optional[Dict[str, object]] = None
     report: ADMEReport
     delta_mpo: float = 0.0
     delta_metrics: Dict[str, float] = Field(default_factory=dict)

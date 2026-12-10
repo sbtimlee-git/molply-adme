@@ -22,7 +22,12 @@ from adme_studio.integrations import (
     has_local_chemsketch_dist,
     render_chemsketch,
 )
-from adme_studio.ligand import render_diff_svg, render_mol_svg
+from adme_studio.ligand import (
+    build_molfile_and_highlights,
+    map_molfile_atoms_to_canonical,
+    render_diff_svg,
+    render_mol_svg,
+)
 from adme_studio.mpo import optimize_molecule
 
 # ---------------------------------------------------------------------------
@@ -258,10 +263,13 @@ def _init_session_state() -> None:
         "current_smiles": "Cc1ccc(NC(=O)c2ccc(CN3CCN(C)CC3)cc2)cc1",
         "current_name": "Imatinib-like Lead",
         "sketcher_rev": 0,
-        "last_sketcher_smiles": None,
+        "last_sketcher_sig": None,
+        "locked_atom_indices": [],
+        "locked_frag_smiles": None,
+        "show_canvas_highlights": False,
         "adme_report": None,
         "opt_result": None,
-        "history": [],  # List of dicts: {round, name, smiles, mpo, strategy}
+        "history": [],  # List of dicts: {round, name, smiles, mpo}
     }
     for k, v in defaults.items():
         if k not in st.session_state:
@@ -271,6 +279,8 @@ def _init_session_state() -> None:
 def _set_active_molecule(smiles: str, name: str, strategy: str = "직접 입력", bump_sketcher: bool = True) -> None:
     st.session_state["current_smiles"] = smiles
     st.session_state["current_name"] = name
+    st.session_state["locked_atom_indices"] = []
+    st.session_state["locked_frag_smiles"] = None
     if bump_sketcher:
         st.session_state["sketcher_rev"] += 1
     st.session_state["adme_report"] = None
@@ -427,8 +437,8 @@ def main() -> None:
 
         if has_local_chemsketch_dist():
             st.caption(
-                "✏️ 아래 **ChemSketch** 에디터에서 분자를 그리거나 수정한 뒤 우측 상단 **`DockStudio 적용`** 버튼을 누르면 "
-                "SMILES가 자동 반영되어 ADME 분석이 즉시 실행됩니다. (실시간 MW · cLogP · Lipinski Ro5 · R/S 입체화학 · PubChem 검색 내장)"
+                "✏️ 아래 **ChemSketch**에서 분자를 그린 뒤 우측 상단 **`ADME Studio 적용`** 버튼을 누르세요. "
+                "*(팁: 선택/올가미 도구로 핵심 골격 원자를 선택한 채 `ADME Studio 적용`을 누르면 **시각적 Scaffold Lock**이 자동 설정됩니다!)*"
             )
         else:
             st.info(
@@ -436,18 +446,65 @@ def main() -> None:
                 "`scripts/sync_chemsketch.sh` 실행 시 양방향 컴포넌트가 활성화됩니다."
             )
 
+        # Bidirectional highlight toggle + Visual Scaffold Lock badge
+        hl_col1, hl_col2 = st.columns([2.2, 2.8])
+        with hl_col1:
+            show_hl = st.toggle(
+                "🎨 ChemSketch 캔버스에 ADME 취약 부위 컬러 표시",
+                value=bool(st.session_state["show_canvas_highlights"]),
+                help="PAINS/Brenk(빨강), hERG 염기성 아민(보라), CYP 대사 취약 부위(주황), 잠긴 골격(파랑)을 에디터에 직접 표시합니다.",
+            )
+            if show_hl != st.session_state["show_canvas_highlights"]:
+                st.session_state["show_canvas_highlights"] = show_hl
+                st.session_state["sketcher_rev"] += 1
+                st.rerun()
+        with hl_col2:
+            locked_atoms: List[int] = st.session_state["locked_atom_indices"]
+            if locked_atoms:
+                frag_note = f" (`{st.session_state['locked_frag_smiles']}`)" if st.session_state.get("locked_frag_smiles") else ""
+                b_txt, b_clr = st.columns([3.5, 1.0])
+                b_txt.success(f"🔒 ChemSketch 선택 골격 잠금 활성: **{len(locked_atoms)}개 원자**{frag_note}")
+                if b_clr.button("잠금 해제", key="clear_visual_lock_t1", use_container_width=True):
+                    st.session_state["locked_atom_indices"] = []
+                    st.session_state["locked_frag_smiles"] = None
+                    st.rerun()
+
+        sketch_molfile: Optional[str] = None
+        sketch_highlights: Optional[Dict[int, str]] = None
+        cur_rep: Optional[ADMEReport] = st.session_state["adme_report"]
+        if st.session_state["show_canvas_highlights"] and cur_rep is not None:
+            sketch_molfile, sketch_highlights = build_molfile_and_highlights(
+                cur_rep.smiles,
+                cur_rep.liability_atoms,
+                locked_atoms=st.session_state["locked_atom_indices"],
+            )
+
         sketch_payload = render_chemsketch(
-            smiles=st.session_state["current_smiles"],
+            smiles=None if sketch_molfile else st.session_state["current_smiles"],
+            molfile=sketch_molfile,
             name=st.session_state["current_name"],
+            host_label="ADME Studio 적용",
+            atom_highlights=sketch_highlights,
             height=600,
             key=f"chemsketch_v_{st.session_state['sketcher_rev']}",
         )
         if sketch_payload and sketch_payload.get("smiles"):
             new_smi = str(sketch_payload["smiles"]).strip()
-            if new_smi and new_smi != st.session_state.get("last_sketcher_smiles"):
-                st.session_state["last_sketcher_smiles"] = new_smi
+            sel_raw = sketch_payload.get("selectedAtomIndices") or []
+            sig = f"{new_smi}|{sel_raw}"
+            if new_smi and sig != st.session_state.get("last_sketcher_sig"):
+                st.session_state["last_sketcher_sig"] = sig
                 st.session_state["current_smiles"] = new_smi
                 st.session_state["current_name"] = str(sketch_payload.get("name") or "ChemSketch Molecule")
+                if sel_raw and sketch_payload.get("molfile"):
+                    mapped_idx, frag_smi = map_molfile_atoms_to_canonical(
+                        str(sketch_payload["molfile"]), [int(i) for i in sel_raw]
+                    )
+                    st.session_state["locked_atom_indices"] = mapped_idx
+                    st.session_state["locked_frag_smiles"] = frag_smi
+                else:
+                    st.session_state["locked_atom_indices"] = []
+                    st.session_state["locked_frag_smiles"] = None
                 st.session_state["adme_report"] = None
                 st.session_state["opt_result"] = None
                 st.success(f"ChemSketch 구조 수신 완료: `{new_smi}`")
@@ -475,21 +532,23 @@ def main() -> None:
                             }
                         )
                 st.success(
-                    f"분석 완료! 종합 **MPO 점수: {report.mpo_score:.1f} / 100** · "
-                    f"탐지된 개선 병목: **{len(report.issues)}건** → 상단 **'2. ADME(+T) 예측 & 진단'** 또는 **'3. 구조 변형 추천'** 탭을 확인하세요."
+                    f"분석 완료 ({report.backend})! 종합 **MPO 점수: {report.mpo_score:.1f} / 100** · "
+                    f"탐지된 개선 병목: **{len(report.issues)}건** → **'2. ADME(+T) 예측 & 진단'** 또는 **'3. 구조 변형 추천'** 탭을 확인하세요."
                 )
             except Exception as exc:
                 st.error(f"분자 분석 오류: {exc}")
 
     # Auto-run initial analysis once if report is None and valid SMILES exists
+    expected_backend = "admet_ai" if (backend == "admet_ai" or (backend == "auto" and is_admet_ai_available())) else "rdkit_empirical"
     if st.session_state["adme_report"] is None and st.session_state["current_smiles"]:
         try:
-            st.session_state["adme_report"] = ADMEPredictor(backend=backend).predict_single(
-                smiles=st.session_state["current_smiles"],
-                name=st.session_state["current_name"],
-                tpp=tpp,
-                ph=ph,
-            )
+            with st.spinner("ADME 모델 초기화 및 분석 중..."):
+                st.session_state["adme_report"] = ADMEPredictor(backend=backend).predict_single(
+                    smiles=st.session_state["current_smiles"],
+                    name=st.session_state["current_name"],
+                    tpp=tpp,
+                    ph=ph,
+                )
         except Exception:
             pass
 
@@ -503,20 +562,26 @@ def main() -> None:
             st.warning("먼저 '1. 분자 입력' 탭에서 유효한 분자를 입력하고 분석을 실행해주세요.")
         else:
             # Re-evaluate if user changed TPP/pH/backend in sidebar
-            if report.tpp != tpp or abs(report.physchem.ph - ph) > 0.05:
-                report = ADMEPredictor(backend=backend).predict_single(
-                    smiles=st.session_state["current_smiles"],
-                    name=st.session_state["current_name"],
-                    tpp=tpp,
-                    ph=ph,
-                )
-                st.session_state["adme_report"] = report
+            if report.tpp != tpp or abs(report.physchem.ph - ph) > 0.05 or report.backend != expected_backend:
+                with st.spinner(f"`{expected_backend}` 엔진으로 재계산 중..."):
+                    report = ADMEPredictor(backend=backend).predict_single(
+                        smiles=st.session_state["current_smiles"],
+                        name=st.session_state["current_name"],
+                        tpp=tpp,
+                        ph=ph,
+                    )
+                    st.session_state["adme_report"] = report
 
             pc = report.physchem
             k1, k2, k3, k4, k5, k6 = st.columns(6)
             k1.metric("ADME MPO", f"{report.mpo_score:.1f}점", help="0–100 종합 다중최적화 점수")
             k2.metric("Lipinski Ro5", "Pass" if pc.lipinski_pass else f"{pc.lipinski_violations} 위반")
-            k3.metric("cLogP", f"{pc.clogp:.2f}", f"LogD7.4 {pc.logd_74_est:.2f}", delta_color="off")
+            logd_disp = (
+                report.endpoints["lipophilicity_logd"].value
+                if "lipophilicity_logd" in report.endpoints
+                else pc.logd_74_est
+            )
+            k3.metric("cLogP", f"{pc.clogp:.2f}", f"LogD7.4 {logd_disp:.2f}", delta_color="off")
             k4.metric("수용해도 (LogS)", f"{report.endpoints['solubility_logs'].value:.2f}")
             k5.metric("QED (약물성)", f"{pc.qed:.2f}", f"SA {pc.sa_score:.2f}", delta_color="off")
             k6.metric(f"pH {pc.ph:.1f} 전하", f"{pc.net_charge_ph74:+d}")
@@ -557,19 +622,24 @@ def main() -> None:
                         st.write(issue.detail)
                         st.caption(f"💡 의약화학 추천 전략: {issue.recommendation}")
 
-            st.subheader(f"📋 전체 ADME(+Tox) 예측 상세표 (엔진: `{report.backend}`)")
+            engine_badge = "ADMET-AI (Chemprop-RDKit 딥러닝)" if report.backend == "admet_ai" else "RDKit Empirical QSAR"
+            st.subheader(f"📋 전체 ADME(+Tox) 예측 상세표 — {engine_badge}")
+            has_pct = any(ep.drugbank_percentile is not None for ep in report.endpoints.values())
             ep_rows = []
             for ep in report.endpoints.values():
-                ep_rows.append(
-                    {
-                        "분류": ep.category,
-                        "지표": ep.label,
-                        "예측값": ep.value,
-                        "단위": ep.unit,
-                        "권장 기준": ep.ideal_range,
-                        "판정": {"pass": "🟢 양호", "warn": "🟡 주의", "fail": "🔴 위험"}.get(ep.status, ep.status),
-                    }
-                )
+                row_d = {
+                    "분류": ep.category,
+                    "지표": ep.label,
+                    "예측값": ep.value,
+                    "단위": ep.unit,
+                    "권장 기준": ep.ideal_range,
+                    "판정": {"pass": "🟢 양호", "warn": "🟡 주의", "fail": "🔴 위험"}.get(ep.status, ep.status),
+                }
+                if has_pct:
+                    row_d["FDA 승인약 백분위"] = (
+                        f"{ep.drugbank_percentile:.1f}%" if ep.drugbank_percentile is not None else "—"
+                    )
+                ep_rows.append(row_d)
             st.dataframe(pd.DataFrame(ep_rows), use_container_width=True, hide_index=True)
 
             with st.expander("물리화학 · 약물유사성 상세 규칙 (Ro5 / Veber / CNS MPO / GSK / Pfizer)"):
@@ -590,10 +660,10 @@ def main() -> None:
         if report is None:
             st.warning("먼저 분자를 입력하고 ADME 분석을 실행해주세요.")
         else:
-            st.subheader("🧬 맞춤형 구조 변형 추천 (Medicinal Chemistry Bioisosteres & Soft-Spot Blocking)")
+            st.subheader("🧬 맞춤형 구조 변형 추천 (SMARTS 의약화학 룰 + 실측 MMP 바이오아이소스터)")
             default_cats = [iss.bottleneck_key for iss in report.issues] or ["lipophilicity", "solubility", "metabolism"]
 
-            c1, c2, c3 = st.columns([2.4, 2.0, 1.1])
+            c1, c2, c3 = st.columns([2.3, 2.0, 1.15])
             with c1:
                 selected_cats = st.multiselect(
                     "집중 개선할 병목 카테고리 (미선택 시 자동 진단 병목 적용)",
@@ -612,8 +682,19 @@ def main() -> None:
                 st.write("")
                 run_opt_btn = st.button("✨ 변형 후보 생성", type="primary", use_container_width=True)
 
+            opt_f1, opt_f2 = st.columns([2.3, 3.15])
+            with opt_f1:
+                include_mmp = st.checkbox(
+                    "📊 실측 MMP 바이오아이소스터 포함 (ChEMBL 통계 20종: BCP·옥세탄·피라졸·설폰 등)",
+                    value=True,
+                )
+            with opt_f2:
+                vis_locks: List[int] = st.session_state["locked_atom_indices"]
+                if vis_locks:
+                    st.info(f"🔒 ChemSketch 시각적 골격 잠금 적용 중: **{len(vis_locks)}개 원자** 보호")
+
             if run_opt_btn:
-                with st.spinner("의약화학 변환 생성 + 배치 ADME 재예측 + MPO 랭킹 산출 중..."):
+                with st.spinner("SMARTS + MMP 변형 생성 → 배치 ADME 재예측 → MPO 랭킹 산출 중..."):
                     opt_res = optimize_molecule(
                         parent_smiles=report.smiles,
                         parent_name=report.name,
@@ -622,6 +703,8 @@ def main() -> None:
                         ph=ph,
                         target_categories=selected_cats,
                         locked_smarts=locked_smarts.strip() or None,
+                        locked_atom_indices=vis_locks or None,
+                        include_mmp=include_mmp,
                         max_candidates=max_candidates,
                         max_sa_score=max_sa,
                         top_k=top_k,
@@ -630,9 +713,10 @@ def main() -> None:
 
             opt: Optional[OptimizationResult] = st.session_state["opt_result"]
             if opt is not None:
+                mmp_cnt = sum(1 for c in opt.candidates if c.source_engine == "MMP-Empirical")
                 st.info(
                     f"총 **{opt.total_generated}개** 유효 변형 생성 → 상위 **{len(opt.candidates)}개** MPO 랭킹 완료 "
-                    f"({opt.elapsed_seconds:.2f}s · Parent MPO `{opt.parent.mpo_score:.1f}`)"
+                    f"(실측 MMP **{mmp_cnt}개** 포함 · {opt.elapsed_seconds:.2f}s · 엔진 `{opt.parent.backend}` · Parent MPO `{opt.parent.mpo_score:.1f}`)"
                 )
 
                 if not opt.candidates:
@@ -647,6 +731,7 @@ def main() -> None:
                         csv_rows = [
                             {
                                 "Rank": c.rank,
+                                "Engine": c.source_engine,
                                 "Rule": c.rule_name,
                                 "Strategy": c.strategy_tag,
                                 "SMILES": c.smiles,
@@ -701,9 +786,19 @@ def main() -> None:
                                 st.markdown(_svg_to_img_html(diff_svg, max_width="310px"), unsafe_allow_html=True)
                             with c_info:
                                 delta_color = "#16a34a" if cand.delta_mpo >= 0 else "#dc2626"
+                                mmp_badge = ""
+                                if cand.mmp_evidence:
+                                    pcnt = cand.mmp_evidence.get("pair_count", 0)
+                                    d_lp = cand.mmp_evidence.get("median_delta_logp", 0.0)
+                                    d_ls = cand.mmp_evidence.get("median_delta_logs", 0.0)
+                                    mmp_badge = (
+                                        f' <span class="tag-pill" style="background:#ede9fe;color:#5b21b6;">'
+                                        f'📊 MMP N={pcnt:,} · 중앙 ΔLogP {d_lp:+.2f} / ΔLogS {d_ls:+.2f}</span>'
+                                    )
                                 st.markdown(
                                     f"**#{cand.rank} {cand.rule_name}** "
-                                    f'<span class="tag-pill tag-info">{cand.strategy_tag}</span> '
+                                    f'<span class="tag-pill tag-info">{cand.strategy_tag}</span>'
+                                    f"{mmp_badge} "
                                     f'<span style="font-weight:700;color:{delta_color};">MPO {cand.report.mpo_score:.1f} ({cand.delta_mpo:+.1f})</span>',
                                     unsafe_allow_html=True,
                                 )

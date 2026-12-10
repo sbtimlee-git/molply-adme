@@ -1,0 +1,193 @@
+diff --git a/src/bridge/embedBridge.ts b/src/bridge/embedBridge.ts
+index 6cd77d2..d673025 100644
+--- a/src/bridge/embedBridge.ts
++++ b/src/bridge/embedBridge.ts
+@@ -5,6 +5,8 @@ export interface EmbedLoadRequest {
+   molfile?: string;
+   name?: string;
+   height?: number;
++  hostLabel?: string;
++  atomHighlights?: Record<number, string>;
+ }
+ 
+ export interface EmbedConfig {
+@@ -64,7 +66,19 @@ export function setupEmbedBridge(onLoadRequest: (req: EmbedLoadRequest) => void)
+ 
+   // Announce readiness to both Streamlit and generic host apps
+   postToParent({ isStreamlitMessage: true, type: 'streamlit:componentReady', apiVersion: 1 });
+-  postToParent({ type: 'chemsketch:ready', version: '1.0.0' });
++  postToParent({ type: 'chemsketch:ready', version: '1.1.0' });
++
++  const parseHighlights = (raw: unknown): Record<number, string> | undefined => {
++    if (!raw || typeof raw !== 'object') return undefined;
++    const out: Record<number, string> = {};
++    for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
++      const idx = Number(k);
++      if (Number.isInteger(idx) && idx >= 0 && typeof v === 'string' && v.trim()) {
++        out[idx] = v.trim();
++      }
++    }
++    return Object.keys(out).length > 0 ? out : undefined;
++  };
+ 
+   const handleMessage = (event: MessageEvent) => {
+     const data = event.data;
+@@ -73,12 +87,19 @@ export function setupEmbedBridge(onLoadRequest: (req: EmbedLoadRequest) => void)
+     // Streamlit render event
+     if (data.type === 'streamlit:render' && data.args) {
+       const args = data.args as Record<string, unknown>;
+-      if (typeof args.smiles === 'string' || typeof args.molfile === 'string') {
++      if (
++        typeof args.smiles === 'string' ||
++        typeof args.molfile === 'string' ||
++        typeof args.hostLabel === 'string' ||
++        args.atomHighlights
++      ) {
+         onLoadRequest({
+           smiles: typeof args.smiles === 'string' ? args.smiles : undefined,
+           molfile: typeof args.molfile === 'string' ? args.molfile : undefined,
+           name: typeof args.name === 'string' ? args.name : undefined,
+           height: typeof args.height === 'number' ? args.height : undefined,
++          hostLabel: typeof args.hostLabel === 'string' ? args.hostLabel : undefined,
++          atomHighlights: parseHighlights(args.atomHighlights),
+         });
+       }
+       if (typeof args.height === 'number') {
+@@ -93,6 +114,8 @@ export function setupEmbedBridge(onLoadRequest: (req: EmbedLoadRequest) => void)
+         smiles: typeof data.smiles === 'string' ? data.smiles : undefined,
+         molfile: typeof data.molfile === 'string' ? data.molfile : undefined,
+         name: typeof data.name === 'string' ? data.name : undefined,
++        hostLabel: typeof data.hostLabel === 'string' ? data.hostLabel : undefined,
++        atomHighlights: parseHighlights(data.atomHighlights),
+       });
+     }
+   };
+diff --git a/src/components/ChemSketchEditor.tsx b/src/components/ChemSketchEditor.tsx
+index 4d5292c..901acc9 100644
+--- a/src/components/ChemSketchEditor.tsx
++++ b/src/components/ChemSketchEditor.tsx
+@@ -149,10 +149,12 @@ export const ChemSketchEditor: React.FC<ChemSketchEditorProps> = ({
+   const [showColorMenu, setShowColorMenu] = useState(false);
+   const [activeSwatchColor, setActiveSwatchColor] = useState('#dc2626');
+   const [toast, setToast] = useState<string | null>(null);
++  const [hostLabel, setHostLabel] = useState<string | null>(null);
+ 
+   const canvasAreaRef = useRef<HTMLDivElement | null>(null);
+   const colorMenuRef = useRef<HTMLDivElement | null>(null);
+   const bridgeRef = useRef<ReturnType<typeof setupEmbedBridge> | null>(null);
++  const lastBridgeSigRef = useRef<string>('');
+   const clipboardRef = useRef<{
+     atoms: Atom[];
+     bonds: Bond[];
+@@ -369,19 +371,54 @@ export const ChemSketchEditor: React.FC<ChemSketchEditorProps> = ({
+     return () => window.clearTimeout(timer);
+   }, [graph, isEmbedded]);
+ 
+-  // Setup DockStudio / Streamlit / iframe bridge
++  // Setup DockStudio / ADME Studio / Streamlit / iframe bridge
+   useEffect(() => {
++    const applyHighlights = (g: MoleculeGraph, hl?: Record<number, string>): MoleculeGraph => {
++      if (!hl || Object.keys(hl).length === 0) return g;
++      const coloredAtoms = g.atoms.map((a, idx) => (hl[idx] ? { ...a, color: hl[idx] } : a));
++      const colorById = new Map<string, string>();
++      coloredAtoms.forEach((a, idx) => {
++        if (hl[idx]) colorById.set(a.id, hl[idx]);
++      });
++      const coloredBonds = g.bonds.map((b) => {
++        const cf = colorById.get(b.from);
++        const ct = colorById.get(b.to);
++        if (cf && ct && cf === ct) return { ...b, color: cf };
++        return b;
++      });
++      return { ...g, atoms: coloredAtoms, bonds: coloredBonds };
++    };
++
+     const bridge = setupEmbedBridge((req) => {
+       try {
+-        if (req.molfile) loadMolfile(req.molfile);
+-        else if (req.smiles) loadSmiles(req.smiles, req.name);
++        if (req.hostLabel) {
++          setHostLabel(req.hostLabel);
++        }
++        const sig = JSON.stringify({
++          m: req.molfile ?? '',
++          s: req.smiles ?? '',
++          n: req.name ?? '',
++          h: req.atomHighlights ?? null,
++        });
++        if (sig === lastBridgeSigRef.current) return;
++        lastBridgeSigRef.current = sig;
++
++        if (req.molfile) {
++          const loaded = applyHighlights(importMolOrSdf(req.molfile, { x: 420, y: 280 }), req.atomHighlights);
++          commitGraph(loaded);
++          setTimeout(() => fitToView(loaded), 10);
++        } else if (req.smiles) {
++          const loaded = applyHighlights(smilesToGraph(req.smiles, req.name, { x: 420, y: 280 }), req.atomHighlights);
++          commitGraph(loaded);
++          setTimeout(() => fitToView(loaded), 10);
++        }
+       } catch {
+         // Ignore invalid host message
+       }
+     });
+     bridgeRef.current = bridge;
+     return () => bridge.cleanup();
+-  }, [loadMolfile, loadSmiles]);
++  }, [commitGraph, fitToView]);
+ 
+   const moleculeComponents = useMemo(() => computeMultiMoleculeProperties(graph), [graph]);
+ 
+@@ -417,6 +454,15 @@ export const ChemSketchEditor: React.FC<ChemSketchEditorProps> = ({
+ 
+   const exportPayload: ExportPayload = useMemo(() => {
+     const molfile = toMolfile(graph);
++    const expanded = expandSuperatoms(graph);
++    const selectedAtomIndices: number[] = [];
++    if (selectedAtomIds.size > 0) {
++      expanded.atoms.forEach((a, idx) => {
++        if (selectedAtomIds.has(a.id)) {
++          selectedAtomIndices.push(idx);
++        }
++      });
++    }
+     const sdf = toSdf(graph, {
+       SMILES: properties.smiles,
+       Formula: properties.formula,
+@@ -432,8 +478,9 @@ export const ChemSketchEditor: React.FC<ChemSketchEditorProps> = ({
+       exactMass: properties.exactMass,
+       name: graph.name || 'Untitled',
+       json: JSON.stringify(graph, null, 2),
++      selectedAtomIndices,
+     };
+-  }, [graph, properties]);
++  }, [graph, properties, selectedAtomIds]);
+ 
+   useEffect(() => {
+     onChange?.(exportPayload);
+@@ -1176,10 +1223,13 @@ export const ChemSketchEditor: React.FC<ChemSketchEditorProps> = ({
+               className="tool-chip accent-chip"
+               onClick={handleSendToHost}
+               disabled={graph.atoms.length === 0}
+-              title={t.applyToHostTitle}
++              title={hostLabel || t.applyToHostTitle}
+             >
+               <Send size={14} />
+-              <span>{t.applyToHost}</span>
++              <span>
++                {hostLabel || t.applyToHost}
++                {selectedAtomIds.size > 0 ? ` (${selectedAtomIds.size})` : ''}
++              </span>
+             </button>
+           )}
+ 
+diff --git a/src/core/types.ts b/src/core/types.ts
+index 5660287..a4e12b9 100644
+--- a/src/core/types.ts
++++ b/src/core/types.ts
+@@ -186,4 +186,5 @@ export interface ExportPayload {
+   exactMass: number;
+   name: string;
+   json: string;
++  selectedAtomIndices?: number[];
+ }
