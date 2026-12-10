@@ -1,0 +1,41 @@
+[project]
+name = "adme-studio"
+version = "0.1.0"
+description = "Web-based ADME(+Tox) Prediction and Medicinal Chemistry Structural Modification Workbench with ChemSketch Embed & Optional DockStudio Integration"
+readme = "README.md"
+requires-python = ">=3.11,<3.13"
+dependencies = [
+    "dimorphite-dl>=2.1.0",
+    "httpx>=0.27.0",
+    "numpy>=1.26.0",
+    "pandas>=2.2.0",
+    "pillow>=10.3.0",
+    "plotly>=5.22.0",
+    "pydantic>=2.7.0",
+    "rdkit>=2024.3.1",
+    "streamlit>=1.38.0",
+]
+
+[project.optional-dependencies]
+ai = [
+    "admet-ai>=2.0.0",
+]
+dockstudio = [
+    "dockstudio @ git+https://github.com/sbtimlee-git/dockstudio.git",
+]
+dev = [
+    "pytest>=8.2.0",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.metadata]
+allow-direct-references = true
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/adme_studio"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
