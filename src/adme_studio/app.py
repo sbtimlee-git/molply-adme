@@ -454,10 +454,7 @@ def main() -> None:
                 value=bool(st.session_state["show_canvas_highlights"]),
                 help="PAINS/Brenk(빨강), hERG 염기성 아민(보라), CYP 대사 취약 부위(주황), 잠긴 골격(파랑)을 에디터에 직접 표시합니다.",
             )
-            if show_hl != st.session_state["show_canvas_highlights"]:
-                st.session_state["show_canvas_highlights"] = show_hl
-                st.session_state["sketcher_rev"] += 1
-                st.rerun()
+            st.session_state["show_canvas_highlights"] = show_hl
         with hl_col2:
             locked_atoms: List[int] = st.session_state["locked_atom_indices"]
             if locked_atoms:
@@ -486,7 +483,7 @@ def main() -> None:
             host_label="ADME Studio 적용",
             atom_highlights=sketch_highlights,
             height=600,
-            key=f"chemsketch_v_{st.session_state['sketcher_rev']}",
+            key="adme_chemsketch_main",
         )
         if sketch_payload and sketch_payload.get("smiles"):
             new_smi = str(sketch_payload["smiles"]).strip()
