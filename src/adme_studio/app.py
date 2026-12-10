@@ -97,17 +97,35 @@ def _status_badge(status: str) -> str:
     )
 
 
+def _download_link_html(data_bytes: bytes, filename: str, mime: str, label: str) -> str:
+    b64 = base64.b64encode(data_bytes).decode("ascii")
+    return (
+        f'<a href="data:{mime};base64,{b64}" download="{filename}" '
+        f'style="display:block;text-align:center;padding:0.5rem 0.75rem;margin-bottom:0.5rem;'
+        f'border-radius:8px;border:1px solid #cbd5e1;background:#ffffff;color:#0f172a;'
+        f'text-decoration:none;font-weight:600;font-size:0.86rem;">{label}</a>'
+    )
+
+
+def _format_radar_label(raw: str) -> str:
+    if "(" in raw:
+        parts = raw.split("(", 1)
+        return f"{parts[0].strip()}<br>({parts[1]}"
+    return raw
+
+
 def _build_radar_chart(parent: ADMEReport, compare: Optional[ADMEReport] = None) -> go.Figure:
     axes = list(parent.axis_scores.keys())
+    labels = [_format_radar_label(k) for k in axes]
     p_vals = [parent.axis_scores[k] for k in axes]
-    axes_closed = axes + [axes[0]]
+    labels_closed = labels + [labels[0]]
     p_closed = p_vals + [p_vals[0]]
 
     fig = go.Figure()
     fig.add_trace(
         go.Scatterpolar(
             r=p_closed,
-            theta=axes_closed,
+            theta=labels_closed,
             fill="toself",
             name=f"원 분자 ({parent.mpo_score:.1f})",
             line=dict(color="#2563eb", width=2.5),
@@ -119,7 +137,7 @@ def _build_radar_chart(parent: ADMEReport, compare: Optional[ADMEReport] = None)
         fig.add_trace(
             go.Scatterpolar(
                 r=c_vals + [c_vals[0]],
-                theta=axes_closed,
+                theta=labels_closed,
                 fill="toself",
                 name=f"추천 후보 ({compare.mpo_score:.1f})",
                 line=dict(color="#10b981", width=2.5),
@@ -127,10 +145,13 @@ def _build_radar_chart(parent: ADMEReport, compare: Optional[ADMEReport] = None)
             )
         )
     fig.update_layout(
-        polar=dict(radialaxis=dict(visible=True, range=[0, 100], tickfont=dict(size=10))),
-        margin=dict(l=40, r=40, t=30, b=30),
-        height=340,
-        legend=dict(orientation="h", yanchor="bottom", y=-0.18, xanchor="center", x=0.5),
+        polar=dict(
+            radialaxis=dict(visible=True, range=[0, 100], tickfont=dict(size=10)),
+            angularaxis=dict(tickfont=dict(size=11)),
+        ),
+        margin=dict(l=72, r=72, t=36, b=40),
+        height=350,
+        legend=dict(orientation="h", yanchor="bottom", y=-0.20, xanchor="center", x=0.5),
     )
     return fig
 
@@ -261,13 +282,19 @@ def main() -> None:
         page_title="ADME Studio — ADME 예측 & 구조 변형 추천",
         page_icon="🧪",
         layout="wide",
-        initial_sidebar_state="expanded",
+        initial_sidebar_state="collapsed",
     )
     _init_session_state()
 
     st.markdown(
         """
         <style>
+        .block-container {
+            padding-top: 1.5rem;
+            padding-left: 1.8rem;
+            padding-right: 1.8rem;
+            max-width: 1500px;
+        }
         .adme-hero {
             padding: 0.9rem 1.2rem;
             border-radius: 12px;
@@ -400,7 +427,7 @@ def main() -> None:
 
         if has_local_chemsketch_dist():
             st.caption(
-                "✏️ 아래 **ChemSketch** 에디터에서 분자를 그리거나 수정한 뒤 우측 상단 **`DockStudio로 전송` (호스트 전송)** 버튼을 누르면 "
+                "✏️ 아래 **ChemSketch** 에디터에서 분자를 그리거나 수정한 뒤 우측 상단 **`DockStudio 적용`** 버튼을 누르면 "
                 "SMILES가 자동 반영되어 ADME 분석이 즉시 실행됩니다. (실시간 MW · cLogP · Lipinski Ro5 · R/S 입체화학 · PubChem 검색 내장)"
             )
         else:
@@ -487,12 +514,12 @@ def main() -> None:
 
             pc = report.physchem
             k1, k2, k3, k4, k5, k6 = st.columns(6)
-            k1.metric("종합 ADME MPO", f"{report.mpo_score:.1f} / 100")
+            k1.metric("ADME MPO", f"{report.mpo_score:.1f}점", help="0–100 종합 다중최적화 점수")
             k2.metric("Lipinski Ro5", "Pass" if pc.lipinski_pass else f"{pc.lipinski_violations} 위반")
-            k3.metric("cLogP / LogD7.4", f"{pc.clogp:.2f} / {pc.logd_74_est:.2f}")
+            k3.metric("cLogP", f"{pc.clogp:.2f}", f"LogD7.4 {pc.logd_74_est:.2f}", delta_color="off")
             k4.metric("수용해도 (LogS)", f"{report.endpoints['solubility_logs'].value:.2f}")
-            k5.metric("QED / SA Score", f"{pc.qed:.2f} / {pc.sa_score:.2f}")
-            k6.metric(f"pH {pc.ph:.1f} 순전하", f"{pc.net_charge_ph74:+d}")
+            k5.metric("QED (약물성)", f"{pc.qed:.2f}", f"SA {pc.sa_score:.2f}", delta_color="off")
+            k6.metric(f"pH {pc.ph:.1f} 전하", f"{pc.net_charge_ph74:+d}")
 
             left_col, right_col = st.columns([1.05, 1.15])
             with left_col:
@@ -612,7 +639,7 @@ def main() -> None:
                     st.warning("현재 제약 조건(Scaffold Lock / SA 상한)에서 생성된 변형 후보가 없습니다. 조건을 완화해 보세요.")
                 else:
                     # Pareto Scatter + Export buttons
-                    chart_col, dl_col = st.columns([3.2, 1.0])
+                    chart_col, dl_col = st.columns([2.8, 1.2])
                     with chart_col:
                         st.plotly_chart(_build_pareto_scatter(opt), use_container_width=True)
                     with dl_col:
@@ -634,19 +661,22 @@ def main() -> None:
                             }
                             for c in opt.candidates
                         ]
-                        st.download_button(
-                            "CSV 다운로드",
-                            data=pd.DataFrame(csv_rows).to_csv(index=False).encode("utf-8-sig"),
-                            file_name="adme_studio_candidates.csv",
-                            mime="text/csv",
-                            use_container_width=True,
-                        )
-                        st.download_button(
-                            "SDF 다운로드 (DockStudio 호환)",
-                            data=_export_candidates_sdf(opt).encode("utf-8"),
-                            file_name="adme_studio_candidates.sdf",
-                            mime="chemical/x-mdl-sdfile",
-                            use_container_width=True,
+                        csv_bytes = pd.DataFrame(csv_rows).to_csv(index=False).encode("utf-8-sig")
+                        sdf_bytes = _export_candidates_sdf(opt).encode("utf-8")
+                        st.markdown(
+                            _download_link_html(
+                                csv_bytes,
+                                "adme_studio_candidates.csv",
+                                "text/csv;charset=utf-8",
+                                "📄 CSV 다운로드",
+                            )
+                            + _download_link_html(
+                                sdf_bytes,
+                                "adme_studio_candidates.sdf",
+                                "chemical/x-mdl-sdfile",
+                                "🧪 SDF 다운로드 (DockStudio 호환)",
+                            ),
+                            unsafe_allow_html=True,
                         )
                         st.caption("다운로드한 SDF를 `DockStudio` 배치 도킹 탭에 바로 올려 결합력을 검증할 수 있습니다.")
 
@@ -665,7 +695,7 @@ def main() -> None:
                     st.markdown("### 🏆 추천 구조 변형 후보 (초록 하이라이트 = 변경/도입 부위)")
                     for cand in opt.candidates:
                         with st.container(border=True):
-                            c_img, c_info, c_act = st.columns([1.35, 2.4, 1.0])
+                            c_img, c_info, c_act = st.columns([1.3, 2.3, 1.15])
                             with c_img:
                                 diff_svg = render_diff_svg(opt.parent.smiles, cand.smiles, size=(310, 195))
                                 st.markdown(_svg_to_img_html(diff_svg, max_width="310px"), unsafe_allow_html=True)
@@ -698,7 +728,7 @@ def main() -> None:
                             with c_act:
                                 st.write("")
                                 if st.button(
-                                    "✏️ ChemSketch로\n불러와 2차 최적화",
+                                    "✏️ ChemSketch로 수정",
                                     key=f"promote_{cand.rank}_{cand.rule_id}",
                                     use_container_width=True,
                                 ):
