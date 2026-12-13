@@ -4,7 +4,7 @@
 - **발표 자료 (PowerPoint 다운로드)**: [docs/ADME_Studio_Presentation.pptx](docs/ADME_Studio_Presentation.pptx)
 
 웹 기반 **분자 ADME(+Tox) 예측 및 의약화학 구조 변형(Lead Optimization) 추천 워크벤치**입니다.  
-GitHub Pages에서는 OpenChemLib + OSIRIS 독성/약물유사성 예측기 + [`ChemSketch`](https://github.com/sbtimlee-git/chemsketch) 2D 에디터를 100% 브라우저 클라이언트 사이드로 실행하며, 로컬 Python 버전에서는 `ADMET-AI`(Chemprop-RDKit + DrugBank 백분위) 및 선택적 [`DockStudio`](https://github.com/sbtimlee-git/dockstudio) 플러그인(AutoDock Vina 결합력 동시 최적화)까지 확장할 수 있습니다.
+GitHub Pages 웹 버전은 최신 [`MolPly`](https://sbtimlee-git.github.io/chemsketch/) 라이브 배포를 `iframe` (`postMessage` 브릿지)으로 **실시간 연동**하고 OpenChemLib OSIRIS 독성/약물유사성 예측기를 브라우저에서 직접 실행합니다. 로컬 Python 버전에서는 `ADMET-AI`(Chemprop-RDKit + DrugBank 백분위) 및 선택적 [`DockStudio`](https://github.com/sbtimlee-git/dockstudio) 플러그인(AutoDock Vina 결합력 동시 최적화)까지 확장할 수 있습니다.
 
 ## 주요 기능
 

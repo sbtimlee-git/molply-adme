@@ -1,6 +1,5 @@
 import React from 'react';
 import ReactDOM from 'react-dom/client';
-import './sketcher/styles/app.css';
 import './styles/adme.css';
 import { App } from './App';
 

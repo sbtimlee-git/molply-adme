@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   AlertTriangle,
@@ -6,14 +6,11 @@ import {
   Copy,
   Download,
   FlaskConical,
-  Lock,
   Play,
   Sparkles,
-  Unlock,
   Wrench,
 } from 'lucide-react';
 import {
-  buildHighlightedMolfile,
   initOclResources,
   predictADME,
   renderDiffSvg,
@@ -32,10 +29,14 @@ import {
   TPP_LABELS,
   TargetProfilePreset,
 } from './adme/types';
+import {
+  DEFAULT_MOLPLY_URL,
+  MolPlyEmbed,
+  MolPlyEmbedHandle,
+  MolPlyPayload,
+} from './components/MolPlyEmbed';
 import { ParetoChart } from './components/ParetoChart';
 import { RadarChart } from './components/RadarChart';
-import { ChemSketchEditor } from './sketcher/components/ChemSketchEditor';
-import { ExportPayload } from './sketcher/core/types';
 
 interface ExamplePreset {
   label: string;
@@ -87,6 +88,8 @@ interface HistoryEntry {
 
 type TabId = 'input' | 'adme' | 'opt' | 'local';
 
+const MOLPLY_URL_STORAGE_KEY = 'adme_studio_molply_url';
+
 function downloadTextFile(content: string, filename: string, mime: string) {
   const blob = new Blob([content], { type: mime });
   const url = URL.createObjectURL(blob);
@@ -104,13 +107,21 @@ export const App: React.FC = () => {
   const [tpp, setTpp] = useState<TargetProfilePreset>('oral');
   const [ph, setPh] = useState<number>(7.4);
 
+  const [molplyUrl, setMolplyUrl] = useState<string>(() => {
+    try {
+      return window.localStorage.getItem(MOLPLY_URL_STORAGE_KEY) || DEFAULT_MOLPLY_URL;
+    } catch {
+      return DEFAULT_MOLPLY_URL;
+    }
+  });
+  const molplyRef = useRef<MolPlyEmbedHandle | null>(null);
+  const liveDebounceRef = useRef<number | null>(null);
+
+  const [selectedExampleName, setSelectedExampleName] = useState<string>(EXAMPLE_MOLECULES[0].name);
   const [currentSmiles, setCurrentSmiles] = useState<string>(EXAMPLE_MOLECULES[0].smiles);
   const [smilesDraft, setSmilesDraft] = useState<string>(EXAMPLE_MOLECULES[0].smiles);
   const [currentName, setCurrentName] = useState<string>(EXAMPLE_MOLECULES[0].name);
-  const [sketcherRev, setSketcherRev] = useState<number>(0);
 
-  const [showCanvasHighlights, setShowCanvasHighlights] = useState<boolean>(false);
-  const [lockedAtomIndices, setLockedAtomIndices] = useState<number[]>([]);
   const [lockedSmarts, setLockedSmarts] = useState<string>('');
   const [includeMmp, setIncludeMmp] = useState<boolean>(true);
   const [selectedCats, setSelectedCats] = useState<BottleneckKey[]>([]);
@@ -120,6 +131,15 @@ export const App: React.FC = () => {
   const [history, setHistory] = useState<HistoryEntry[]>([]);
   const [oclReady, setOclReady] = useState<boolean>(false);
 
+  const handleMolplyUrlChange = (url: string) => {
+    setMolplyUrl(url);
+    try {
+      window.localStorage.setItem(MOLPLY_URL_STORAGE_KEY, url);
+    } catch {
+      // ignore storage errors
+    }
+  };
+
   useEffect(() => {
     let active = true;
     initOclResources().then((ok) => {
@@ -127,6 +147,9 @@ export const App: React.FC = () => {
     });
     return () => {
       active = false;
+      if (liveDebounceRef.current !== null) {
+        window.clearTimeout(liveDebounceRef.current);
+      }
     };
   }, []);
 
@@ -157,49 +180,79 @@ export const App: React.FC = () => {
         ph,
         targetCategories: effectiveCats,
         lockedSmarts: lockedSmarts.trim() || undefined,
-        lockedAtomIndices: lockedAtomIndices.length > 0 ? lockedAtomIndices : undefined,
         includeMmp,
         topK: 12,
       });
     } catch {
       return null;
     }
-  }, [report, tpp, ph, effectiveCats, lockedSmarts, lockedAtomIndices, includeMmp]);
+  }, [report, tpp, ph, effectiveCats, lockedSmarts, includeMmp]);
 
-  const highlightedSketch = useMemo(() => {
-    if (!showCanvasHighlights || !report) return null;
-    return buildHighlightedMolfile(report, lockedAtomIndices);
-  }, [showCanvasHighlights, report, lockedAtomIndices]);
-
-  const recordHistory = (smi: string, name: string, mpo: number) => {
+  const recordHistory = useCallback((smi: string, name: string, mpo: number) => {
     setHistory((prev) => {
       if (prev.length > 0 && prev[prev.length - 1].smiles === smi) return prev;
       return [...prev.slice(-7), { round: prev.length + 1, name, smiles: smi, mpo }];
     });
-  };
+  }, []);
 
-  const applyMolecule = (smi: string, name: string, bumpSketcher = true, nextTab?: TabId) => {
-    try {
-      const rep = predictADME(smi, name, tpp, ph);
-      setCurrentSmiles(rep.smiles);
-      setSmilesDraft(rep.smiles);
-      setCurrentName(name);
-      setSelectedCats([]);
-      setCompareRank(1);
-      if (bumpSketcher) setSketcherRev((v) => v + 1);
-      recordHistory(rep.smiles, name, rep.mpoScore);
-      if (nextTab) setActiveTab(nextTab);
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : '유효하지 않은 SMILES입니다.');
-    }
-  };
+  const applyMolecule = useCallback(
+    (smi: string, name: string, pushToMolply = true, nextTab?: TabId, exampleName = '') => {
+      try {
+        const rep = predictADME(smi, name, tpp, ph);
+        setCurrentSmiles(rep.smiles);
+        setSmilesDraft(rep.smiles);
+        setCurrentName(name);
+        setSelectedExampleName(exampleName);
+        setSelectedCats([]);
+        setCompareRank(1);
+        if (pushToMolply) {
+          molplyRef.current?.loadMolecule(rep.smiles, name);
+        }
+        recordHistory(rep.smiles, name, rep.mpoScore);
+        if (nextTab) setActiveTab(nextTab);
+      } catch (err) {
+        setErrorMsg(err instanceof Error ? err.message : '유효하지 않은 SMILES입니다.');
+      }
+    },
+    [tpp, ph, recordHistory]
+  );
 
-  const handleSketchExport = (payload: ExportPayload) => {
-    if (!payload.smiles) return;
-    const sel = payload.selectedAtomIndices ?? [];
-    setLockedAtomIndices(sel);
-    applyMolecule(payload.smiles, payload.name || 'ChemSketch Molecule', false, 'adme');
-  };
+  // Real-time sync as user draws in live MolPly iframe (debounced to keep drawing smooth)
+  const handleMolplyLiveChange = useCallback(
+    (payload: MolPlyPayload) => {
+      const smi = payload.smiles?.trim();
+      if (!smi) return;
+      setSmilesDraft(smi);
+      if (liveDebounceRef.current !== null) {
+        window.clearTimeout(liveDebounceRef.current);
+      }
+      liveDebounceRef.current = window.setTimeout(() => {
+        try {
+          const rep = predictADME(smi, payload.name || 'MolPly Molecule', tpp, ph);
+          setCurrentSmiles((prev) => {
+            if (prev === rep.smiles) return prev;
+            setSelectedExampleName('');
+            setSelectedCats([]);
+            setCompareRank(1);
+            return rep.smiles;
+          });
+          if (payload.name) setCurrentName(payload.name);
+        } catch {
+          // Ignore transient incomplete drawing states
+        }
+      }, 280);
+    },
+    [tpp, ph]
+  );
+
+  // Explicit Apply/Export click inside MolPly iframe -> record history & jump to ADME tab
+  const handleMolplyExport = useCallback(
+    (payload: MolPlyPayload) => {
+      if (!payload.smiles?.trim()) return;
+      applyMolecule(payload.smiles.trim(), payload.name || 'MolPly Molecule', false, 'adme');
+    },
+    [applyMolecule]
+  );
 
   const handleToggleCat = (cat: BottleneckKey) => {
     setSelectedCats((prev) => {
@@ -233,7 +286,7 @@ export const App: React.FC = () => {
             ADME Studio Web
           </h1>
           <p>
-            ChemSketch 2D 양방향 입력 · OSIRIS/QSAR ADME(+Tox) 예측 · SMARTS + ChEMBL 실측 MMP 구조 변형 추천
+            MolPly 2D 실시간 연동 · OSIRIS/QSAR ADME(+Tox) 예측 · SMARTS + ChEMBL 실측 MMP 구조 변형 추천
           </p>
         </div>
         <div className="adme-top-actions">
@@ -295,7 +348,7 @@ export const App: React.FC = () => {
             className={`adme-tab ${activeTab === 'input' ? 'active' : ''}`}
             onClick={() => setActiveTab('input')}
           >
-            1. 분자 입력 (ChemSketch)
+            1. 분자 입력 (MolPly)
           </button>
           <button
             type="button"
@@ -338,108 +391,70 @@ export const App: React.FC = () => {
         )}
 
         {/* =============================================================== */}
-        {/* TAB 1: CHEMSKETCH INPUT                                         */}
+        {/* TAB 1: LIVE MOLPLY IFRAME INPUT (kept mounted across tab swaps) */}
         {/* =============================================================== */}
-        {activeTab === 'input' && (
-          <div>
-            <div className="adme-card" style={{ marginBottom: 12 }}>
-              <div className="adme-controls-row">
-                <div className="adme-field">
-                  <label>예시 리드 분자 불러오기</label>
-                  <select
-                    className="adme-select"
-                    value={EXAMPLE_MOLECULES.find((m) => m.smiles === currentSmiles)?.smiles ?? ''}
-                    onChange={(e) => {
-                      const found = EXAMPLE_MOLECULES.find((m) => m.smiles === e.target.value);
-                      if (found) {
-                        setLockedAtomIndices([]);
-                        setLockedSmarts(found.defaultLock ?? '');
-                        applyMolecule(found.smiles, found.name, true);
-                      }
-                    }}
-                  >
-                    <option value="">(직접 그린 구조)</option>
-                    {EXAMPLE_MOLECULES.map((ex) => (
-                      <option key={ex.name} value={ex.smiles}>
-                        {ex.label}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                <div className="adme-field">
-                  <label>현재 활성 SMILES (직접 입력 또는 아래 ChemSketch에서 적용)</label>
-                  <input
-                    className="adme-input mono"
-                    value={smilesDraft}
-                    onChange={(e) => setSmilesDraft(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter') applyMolecule(smilesDraft, 'Custom Molecule', true, 'adme');
-                    }}
-                    placeholder="SMILES 입력 후 Enter..."
-                  />
-                </div>
-
-                <button
-                  type="button"
-                  className="adme-btn primary"
-                  onClick={() => applyMolecule(smilesDraft, currentName || 'Custom Molecule', true, 'adme')}
+        <div style={{ display: activeTab === 'input' ? 'block' : 'none' }}>
+          <div className="adme-card" style={{ marginBottom: 12 }}>
+            <div className="adme-controls-row" style={{ marginBottom: 4 }}>
+              <div className="adme-field">
+                <label>예시 리드 분자 불러오기</label>
+                <select
+                  className="adme-select"
+                  value={selectedExampleName}
+                  onChange={(e) => {
+                    const found = EXAMPLE_MOLECULES.find((m) => m.name === e.target.value);
+                    if (found) {
+                      setLockedSmarts(found.defaultLock ?? '');
+                      applyMolecule(found.smiles, found.name, true, undefined, found.name);
+                    }
+                  }}
                 >
-                  <Play size={15} />
-                  ADME 분석 실행
-                </button>
+                  <option value="">(직접 그린 구조)</option>
+                  {EXAMPLE_MOLECULES.map((ex) => (
+                    <option key={ex.name} value={ex.name}>
+                      {ex.label}
+                    </option>
+                  ))}
+                </select>
               </div>
 
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10 }}>
-                <label style={{ display: 'inline-flex', alignItems: 'center', gap: 8, fontSize: 12.5, fontWeight: 600, cursor: 'pointer' }}>
-                  <input
-                    type="checkbox"
-                    checked={showCanvasHighlights}
-                    onChange={(e) => {
-                      setShowCanvasHighlights(e.target.checked);
-                      setSketcherRev((v) => v + 1);
-                    }}
-                  />
-                  🎨 ChemSketch 캔버스에 ADME 취약 부위 컬러 표시 (🟥 PAINS · 🟪 hERG · 🟧 CYP Soft Spot)
-                </label>
-
-                <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                  {lockedAtomIndices.length > 0 ? (
-                    <>
-                      <span className="pill pill-blue" style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                        <Lock size={12} /> 시각적 Scaffold Lock: {lockedAtomIndices.length}개 원자 잠금
-                      </span>
-                      <button
-                        type="button"
-                        className="adme-btn"
-                        style={{ padding: '4px 10px', fontSize: 11.5 }}
-                        onClick={() => setLockedAtomIndices([])}
-                      >
-                        <Unlock size={12} /> 해제
-                      </button>
-                    </>
-                  ) : (
-                    <span style={{ fontSize: 12, color: '#64748b' }}>
-                      💡 팁: 아래 에디터에서 <strong>선택/올가미</strong>로 핵심 골격을 고른 뒤 <strong>ADME Studio 적용</strong>을 누르면 골격이 자동 잠깁니다.
-                    </span>
-                  )}
-                </div>
+              <div className="adme-field">
+                <label>현재 활성 SMILES (MolPly 캔버스 편집 시 실시간 동기화 · 직접 입력 가능)</label>
+                <input
+                  className="adme-input mono"
+                  value={smilesDraft}
+                  onChange={(e) => setSmilesDraft(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') applyMolecule(smilesDraft, 'Custom Molecule', true, 'adme');
+                  }}
+                  placeholder="SMILES 입력 후 Enter..."
+                />
               </div>
+
+              <button
+                type="button"
+                className="adme-btn primary"
+                onClick={() => applyMolecule(smilesDraft, currentName || 'Custom Molecule', true, 'adme')}
+              >
+                <Play size={15} />
+                ADME 분석 실행
+              </button>
             </div>
-
-            <div className="sketcher-frame">
-              <ChemSketchEditor
-                key={`sketch_${sketcherRev}_${showCanvasHighlights ? 'hl' : 'plain'}`}
-                initialSmiles={highlightedSketch ? undefined : currentSmiles}
-                initialMolfile={highlightedSketch?.molfile}
-                atomHighlights={highlightedSketch?.highlights}
-                embedMode={true}
-                hostLabel="ADME Studio 적용"
-                onExport={handleSketchExport}
-              />
+            <div style={{ fontSize: 12, color: '#64748b' }}>
+              💡 아래 <strong>MolPly</strong>는 GitHub Pages 라이브 버전을 실시간으로 연동합니다. 캔버스에서 분자를 수정하면 상단 MPO 점수가 즉시 갱신되며, <strong>적용</strong> 버튼 또는 위 <strong>ADME 분석 실행</strong>을 눌러 상세 진단으로 이동합니다.
             </div>
           </div>
-        )}
+
+          <MolPlyEmbed
+            ref={molplyRef}
+            baseUrl={molplyUrl}
+            onBaseUrlChange={handleMolplyUrlChange}
+            initialSmiles={EXAMPLE_MOLECULES[0].smiles}
+            initialName={EXAMPLE_MOLECULES[0].name}
+            onLiveChange={handleMolplyLiveChange}
+            onExport={handleMolplyExport}
+          />
+        </div>
 
         {/* =============================================================== */}
         {/* TAB 2: ADME(+TOX) PREDICTION & DIAGNOSIS                        */}
@@ -681,9 +696,6 @@ export const App: React.FC = () => {
                   <strong>{optResult.candidates.length}개</strong> MPO 랭킹 ({optResult.elapsedMs}ms · Parent MPO{' '}
                   <strong>{optResult.parent.mpoScore.toFixed(1)}</strong>)
                 </span>
-                {lockedAtomIndices.length > 0 && (
-                  <span className="pill pill-blue">🔒 ChemSketch 선택 {lockedAtomIndices.length}원자 잠금 활성</span>
-                )}
               </div>
             </div>
 
@@ -808,11 +820,10 @@ export const App: React.FC = () => {
                         type="button"
                         className="adme-btn primary"
                         onClick={() => {
-                          setLockedAtomIndices([]);
                           applyMolecule(cand.smiles, `R${history.length + 1}_${cand.ruleId}`, true, 'input');
                         }}
                       >
-                        ✏️ ChemSketch로 수정
+                        ✏️ MolPly로 수정
                       </button>
                       <button
                         type="button"
