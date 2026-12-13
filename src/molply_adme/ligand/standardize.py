@@ -23,7 +23,7 @@ from rdkit.Chem import (
 from rdkit.Chem.Draw import rdMolDraw2D
 from rdkit.Chem.MolStandardize import rdMolStandardize
 
-from adme_studio.core.models import MicrostateInfo, PhysChemProperties, StructuralAlert
+from molply_adme.core.models import MicrostateInfo, PhysChemProperties, StructuralAlert
 
 # ---------------------------------------------------------------------------
 # Ertl Synthetic Accessibility (SA) Score loader (bundled in RDKit Contrib)

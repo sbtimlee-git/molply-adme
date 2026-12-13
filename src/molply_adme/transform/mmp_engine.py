@@ -10,8 +10,8 @@ from typing import Dict, List, Optional, Sequence, Set, Tuple
 from rdkit import Chem, RDLogger
 from rdkit.Chem import AllChem, Descriptors
 
-from adme_studio.ligand.standardize import compute_sa_score, standardize_smiles
-from adme_studio.transform.generator import RawModification
+from molply_adme.ligand.standardize import compute_sa_score, standardize_smiles
+from molply_adme.transform.generator import RawModification
 
 
 @dataclass(frozen=True)

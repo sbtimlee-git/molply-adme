@@ -88,7 +88,7 @@ interface HistoryEntry {
 
 type TabId = 'input' | 'adme' | 'opt' | 'local';
 
-const MOLPLY_URL_STORAGE_KEY = 'adme_studio_molply_url';
+const MOLPLY_URL_STORAGE_KEY = 'molply_adme_molply_url';
 
 function downloadTextFile(content: string, filename: string, mime: string) {
   const blob = new Blob([content], { type: mime });
@@ -109,7 +109,11 @@ export const App: React.FC = () => {
 
   const [molplyUrl, setMolplyUrl] = useState<string>(() => {
     try {
-      return window.localStorage.getItem(MOLPLY_URL_STORAGE_KEY) || DEFAULT_MOLPLY_URL;
+      return (
+        window.localStorage.getItem(MOLPLY_URL_STORAGE_KEY) ||
+        window.localStorage.getItem('adme_studio_molply_url') ||
+        DEFAULT_MOLPLY_URL
+      );
     } catch {
       return DEFAULT_MOLPLY_URL;
     }
@@ -283,7 +287,7 @@ export const App: React.FC = () => {
         <div className="adme-brand">
           <h1>
             <FlaskConical size={22} color="#5eead4" />
-            ADME Studio Web
+            MolPly-ADME
           </h1>
           <p>
             MolPly 2D 실시간 연동 · OSIRIS/QSAR ADME(+Tox) 예측 · SMARTS + ChEMBL 실측 MMP 구조 변형 추천
@@ -672,7 +676,7 @@ export const App: React.FC = () => {
                     type="button"
                     className="adme-btn"
                     onClick={() =>
-                      downloadTextFile(exportCandidatesToCsv(optResult), 'adme_studio_candidates.csv', 'text/csv;charset=utf-8')
+                      downloadTextFile(exportCandidatesToCsv(optResult), 'molply_adme_candidates.csv', 'text/csv;charset=utf-8')
                     }
                   >
                     <Download size={14} /> CSV
@@ -681,7 +685,7 @@ export const App: React.FC = () => {
                     type="button"
                     className="adme-btn blue"
                     onClick={() =>
-                      downloadTextFile(exportCandidatesToSdf(optResult), 'adme_studio_candidates.sdf', 'chemical/x-mdl-sdfile')
+                      downloadTextFile(exportCandidatesToSdf(optResult), 'molply_adme_candidates.sdf', 'chemical/x-mdl-sdfile')
                     }
                     title="DockStudio 배치 도킹 탭에 바로 업로드 가능한 다중 레코드 SDF"
                   >
@@ -868,14 +872,14 @@ export const App: React.FC = () => {
 {`git clone https://github.com/sbtimlee-git/adme-studio.git
 cd adme-studio
 uv sync --extra ai
-uv run streamlit run src/adme_studio/app.py`}
+uv run streamlit run src/molply_adme/app.py`}
               </pre>
             </div>
 
             <div className="adme-card">
               <h3 style={{ margin: '0 0 10px', fontSize: 16 }}>🧩 DockStudio 결합력 동시 최적화 연동</h3>
               <p style={{ fontSize: 13, color: '#334155', lineHeight: 1.6 }}>
-                <strong>3. 구조 변형 추천</strong> 탭에서 다운로드한 <code>adme_studio_candidates.sdf</code>를{' '}
+                <strong>3. 구조 변형 추천</strong> 탭에서 다운로드한 <code>molply_adme_candidates.sdf</code>를{' '}
                 <a href="https://github.com/sbtimlee-git/dockstudio" target="_blank" rel="noopener noreferrer">
                   DockStudio
                 </a>{' '}
@@ -892,8 +896,8 @@ uv run streamlit run src/adme_studio/app.py`}
                 <li>3Dmol.js 결합 포즈 비교 및 OpenMM MD 검증 패키지 내보내기</li>
               </ul>
               <div style={{ marginTop: 12 }}>
-                <a className="adme-btn blue" href="./ADME_Studio_Presentation.pptx" download>
-                  <Download size={14} /> 프로젝트 소개 발표 자료 (.pptx) 다운로드
+                <a className="adme-btn blue" href="./MolPly_ADME_Presentation.pptx" download>
+                  <Download size={14} /> MolPly-ADME 소개 발표 자료 (.pptx) 다운로드
                 </a>
               </div>
             </div>

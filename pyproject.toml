@@ -1,7 +1,7 @@
 [project]
-name = "adme-studio"
+name = "molply-adme"
 version = "0.1.0"
-description = "Web-based ADME(+Tox) Prediction and Medicinal Chemistry Structural Modification Workbench with ChemSketch Embed & Optional DockStudio Integration"
+description = "MolPly-ADME — Web-based ADME(+Tox) Prediction and Medicinal Chemistry Structural Modification Workbench with MolPly Embed & Optional DockStudio Integration"
 readme = "README.md"
 requires-python = ">=3.11,<3.13"
 dependencies = [
@@ -35,7 +35,7 @@ build-backend = "hatchling.build"
 allow-direct-references = true
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/adme_studio"]
+packages = ["src/molply_adme"]
 
 [[tool.uv.index]]
 name = "pytorch-cpu"

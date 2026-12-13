@@ -1,4 +1,4 @@
-"""ADME Studio — Streamlit Web Workbench (ChemSketch Input -> ADME(+Tox) Diagnosis -> Structural Modification)."""
+"""MolPly-ADME — Streamlit Web Workbench (ChemSketch Input -> ADME(+Tox) Diagnosis -> Structural Modification)."""
 
 from __future__ import annotations
 
@@ -10,25 +10,25 @@ import plotly.graph_objects as go
 import streamlit as st
 from rdkit import Chem
 
-from adme_studio.adme import ADMEPredictor, is_admet_ai_available
-from adme_studio.core.models import (
+from molply_adme.adme import ADMEPredictor, is_admet_ai_available
+from molply_adme.core.models import (
     ADMEReport,
     ModificationCandidate,
     OptimizationResult,
     TargetProfilePreset,
 )
-from adme_studio.integrations import (
+from molply_adme.integrations import (
     get_dockstudio_status,
     has_local_chemsketch_dist,
     render_chemsketch,
 )
-from adme_studio.ligand import (
+from molply_adme.ligand import (
     build_molfile_and_highlights,
     map_molfile_atoms_to_canonical,
     render_diff_svg,
     render_mol_svg,
 )
-from adme_studio.mpo import optimize_molecule
+from molply_adme.mpo import optimize_molecule
 
 # ---------------------------------------------------------------------------
 # Example Drug / Lead Presets (showcasing real ADME optimization scenarios)
@@ -289,7 +289,7 @@ def _set_active_molecule(smiles: str, name: str, strategy: str = "직접 입력"
 
 def main() -> None:
     st.set_page_config(
-        page_title="ADME Studio — ADME 예측 & 구조 변형 추천",
+        page_title="MolPly-ADME — ADME 예측 & 구조 변형 추천",
         page_icon="🧪",
         layout="wide",
         initial_sidebar_state="collapsed",
@@ -333,7 +333,7 @@ def main() -> None:
     st.markdown(
         """
         <div class="adme-hero">
-          <h2>🧪 ADME Studio — 분자 ADME(+Tox) 예측 & 구조 변형 추천 워크벤치</h2>
+          <h2>🧪 MolPly-ADME — 분자 ADME(+Tox) 예측 & 구조 변형 추천 워크벤치</h2>
           <p>ChemSketch 2D 구조 입력 · Dimorphite-DL pH 7.4 이온화 · ADME 병목 진단 · 의약화학 구조 변형 MPO 랭킹 · Optional DockStudio 연동</p>
         </div>
         """,
@@ -437,8 +437,8 @@ def main() -> None:
 
         if has_local_chemsketch_dist():
             st.caption(
-                "✏️ 아래 **ChemSketch**에서 분자를 그린 뒤 우측 상단 **`ADME Studio 적용`** 버튼을 누르세요. "
-                "*(팁: 선택/올가미 도구로 핵심 골격 원자를 선택한 채 `ADME Studio 적용`을 누르면 **시각적 Scaffold Lock**이 자동 설정됩니다!)*"
+                "✏️ 아래 **ChemSketch**에서 분자를 그린 뒤 우측 상단 **`MolPly-ADME 적용`** 버튼을 누르세요. "
+                "*(팁: 선택/올가미 도구로 핵심 골격 원자를 선택한 채 `MolPly-ADME 적용`을 누르면 **시각적 Scaffold Lock**이 자동 설정됩니다!)*"
             )
         else:
             st.info(
@@ -480,7 +480,7 @@ def main() -> None:
             smiles=None if sketch_molfile else st.session_state["current_smiles"],
             molfile=sketch_molfile,
             name=st.session_state["current_name"],
-            host_label="ADME Studio 적용",
+            host_label="MolPly-ADME 적용",
             atom_highlights=sketch_highlights,
             height=600,
             key="adme_chemsketch_main",
@@ -748,13 +748,13 @@ def main() -> None:
                         st.markdown(
                             _download_link_html(
                                 csv_bytes,
-                                "adme_studio_candidates.csv",
+                                "molply_adme_candidates.csv",
                                 "text/csv;charset=utf-8",
                                 "📄 CSV 다운로드",
                             )
                             + _download_link_html(
                                 sdf_bytes,
-                                "adme_studio_candidates.sdf",
+                                "molply_adme_candidates.sdf",
                                 "chemical/x-mdl-sdfile",
                                 "🧪 SDF 다운로드 (DockStudio 호환)",
                             ),
@@ -843,7 +843,7 @@ def main() -> None:
             st.write("상위 ADME 변형 후보를 타깃 단백질에 배치 도킹(`run_batch_docking`)하고 결합 원자 자동 보호(`find_binding_contacts`)를 실행할 수 있습니다.")
         else:
             st.info(
-                "현재 **ADME Studio는 단독(Standalone) 모드**로 실행 중입니다. "
+                "현재 **MolPly-ADME는 단독(Standalone) 모드**로 실행 중입니다. "
                 "추후 타깃 결합력(Vina ΔG) 동시 검증 및 3D 상호작용 기반 자동 골격 보호가 필요할 때 아래 한 줄로 `DockStudio`를 플러그인 연결할 수 있습니다."
             )
             st.code(ds["install_cmd"], language="bash")

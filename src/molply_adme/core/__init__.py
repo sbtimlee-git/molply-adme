@@ -1,4 +1,4 @@
-from adme_studio.core.models import (
+from molply_adme.core.models import (
     ADMEEndpointResult,
     ADMEReport,
     DiagnosticIssue,

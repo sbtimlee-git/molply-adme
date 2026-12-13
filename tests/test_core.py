@@ -1,14 +1,14 @@
-"""Core unit & integration tests for ADME Studio (RDKit, Dimorphite-DL, ADMET-AI, SMARTS, Empirical MMP, ChemSketch bridge)."""
+"""Core unit & integration tests for MolPly-ADME (RDKit, Dimorphite-DL, ADMET-AI, SMARTS, Empirical MMP, ChemSketch bridge)."""
 
 from __future__ import annotations
 
 from rdkit import Chem
 from rdkit.Chem import AllChem
 
-from adme_studio.adme import ADMEPredictor, is_admet_ai_available
-from adme_studio.core.models import TargetProfilePreset
-from adme_studio.integrations import get_dockstudio_status, has_local_chemsketch_dist
-from adme_studio.ligand import (
+from molply_adme.adme import ADMEPredictor, is_admet_ai_available
+from molply_adme.core.models import TargetProfilePreset
+from molply_adme.integrations import get_dockstudio_status, has_local_chemsketch_dist
+from molply_adme.ligand import (
     build_molfile_and_highlights,
     compute_physchem,
     map_molfile_atoms_to_canonical,
@@ -16,8 +16,8 @@ from adme_studio.ligand import (
     render_mol_svg,
     standardize_smiles,
 )
-from adme_studio.mpo import optimize_molecule
-from adme_studio.transform import EMPIRICAL_MMP_RULES, MEDCHEM_RULES, generate_mmp_modifications, generate_modifications
+from molply_adme.mpo import optimize_molecule
+from molply_adme.transform import EMPIRICAL_MMP_RULES, MEDCHEM_RULES, generate_mmp_modifications, generate_modifications
 
 
 def test_all_smarts_and_mmp_rules_compile():

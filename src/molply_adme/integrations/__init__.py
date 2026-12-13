@@ -1,8 +1,8 @@
-from adme_studio.integrations.chemsketch_bridge import (
+from molply_adme.integrations.chemsketch_bridge import (
     has_local_chemsketch_dist,
     render_chemsketch,
 )
-from adme_studio.integrations.dockstudio_adapter import (
+from molply_adme.integrations.dockstudio_adapter import (
     dock_optimization_candidates,
     extract_contact_locked_atoms,
     get_dockstudio_status,

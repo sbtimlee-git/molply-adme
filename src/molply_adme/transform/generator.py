@@ -8,8 +8,8 @@ from typing import Dict, List, Optional, Sequence, Set
 from rdkit import Chem, RDLogger
 from rdkit.Chem import AllChem, Descriptors
 
-from adme_studio.ligand.standardize import compute_sa_score, standardize_smiles
-from adme_studio.transform.rules import TransformationRule, get_rules_for_categories
+from molply_adme.ligand.standardize import compute_sa_score, standardize_smiles
+from molply_adme.transform.rules import TransformationRule, get_rules_for_categories
 
 
 @dataclass

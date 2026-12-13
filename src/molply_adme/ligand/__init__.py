@@ -1,4 +1,4 @@
-from adme_studio.ligand.standardize import (
+from molply_adme.ligand.standardize import (
     build_molfile_and_highlights,
     compute_physchem,
     compute_sa_score,

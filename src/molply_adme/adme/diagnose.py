@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Dict, List, Optional
 
-from adme_studio.core.models import (
+from molply_adme.core.models import (
     ADMEEndpointResult,
     DiagnosticIssue,
     PhysChemProperties,

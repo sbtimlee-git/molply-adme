@@ -1,7 +1,7 @@
 {
-  "name": "adme-studio-web",
+  "name": "molply-adme-web",
   "version": "1.0.0",
-  "description": "ADME Studio — Client-Side Web ADME(+Tox) Prediction & Medicinal Chemistry Structural Modification Workbench (GitHub Pages)",
+  "description": "MolPly-ADME — Client-Side Web ADME(+Tox) Prediction & Medicinal Chemistry Structural Modification Workbench (GitHub Pages)",
   "type": "module",
   "scripts": {
     "dev": "vite",

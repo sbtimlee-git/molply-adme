@@ -32,7 +32,7 @@ def render_chemsketch(
     smiles: Optional[str] = None,
     molfile: Optional[str] = None,
     name: Optional[str] = None,
-    host_label: str = "ADME Studio 적용",
+    host_label: str = "MolPly-ADME 적용",
     atom_highlights: Optional[Dict[int, str]] = None,
     height: int = 620,
     key: str = "adme_chemsketch",

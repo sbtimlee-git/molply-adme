@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { predictADME, renderDiffSvg, renderLiabilitySvg } from './predictor';
 import { exportCandidatesToCsv, exportCandidatesToSdf, optimizeMoleculeWeb } from './transforms';
 
-describe('ADME Studio Client-Side Web Engine', () => {
+describe('MolPly-ADME Client-Side Web Engine', () => {
   it('predicts ADME, pH 7.4 charge, OSIRIS toxicity, and bottlenecks for Imatinib-like Lead', () => {
     const rep = predictADME('Cc1ccc(NC(=O)c2ccc(CN3CCN(C)CC3)cc2)cc1', 'Imatinib-like', 'oral', 7.4);
     expect(rep.physchem.mw).toBeGreaterThan(320);

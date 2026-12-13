@@ -5,8 +5,8 @@ from __future__ import annotations
 import time
 from typing import Dict, List, Optional, Sequence, Tuple
 
-from adme_studio.adme.predictor import ADMEPredictor
-from adme_studio.core.models import (
+from molply_adme.adme.predictor import ADMEPredictor
+from molply_adme.core.models import (
     ADMEEndpointResult,
     ADMEReport,
     ModificationCandidate,
@@ -14,8 +14,8 @@ from adme_studio.core.models import (
     PhysChemProperties,
     TargetProfilePreset,
 )
-from adme_studio.ligand.standardize import compute_tanimoto
-from adme_studio.transform.generator import generate_modifications
+from molply_adme.ligand.standardize import compute_tanimoto
+from molply_adme.transform.generator import generate_modifications
 
 
 def _ramp_up(val: float, bad: float, good: float) -> float:
@@ -217,7 +217,7 @@ def optimize_molecule(
     3. Generate SMARTS + Empirical MMP Bioisostere modifications respecting Scaffold Lock
     4. Batch-repredict ADME + MPO scores and rank candidates against Parent
     """
-    from adme_studio.transform.mmp_engine import generate_mmp_modifications
+    from molply_adme.transform.mmp_engine import generate_mmp_modifications
 
     t0 = time.perf_counter()
     predictor = ADMEPredictor(backend=backend)

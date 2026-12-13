@@ -9,13 +9,13 @@ from typing import Dict, List, Optional, Tuple
 from rdkit import Chem
 from rdkit.Chem import Descriptors, rdMolDescriptors
 
-from adme_studio.core.models import (
+from molply_adme.core.models import (
     ADMEEndpointResult,
     ADMEReport,
     PhysChemProperties,
     TargetProfilePreset,
 )
-from adme_studio.ligand.standardize import compute_physchem, detect_liability_atoms
+from molply_adme.ligand.standardize import compute_physchem, detect_liability_atoms
 
 # Cached singleton for ADMET-AI model (avoids reloading neural ensemble on every Streamlit rerun)
 _ADMET_AI_MODEL = None
@@ -319,8 +319,8 @@ class ADMEPredictor:
         ph: float = 7.4,
     ) -> List[ADMEReport]:
         """Predict ADME reports for a batch of (name, smiles) pairs."""
-        from adme_studio.adme.diagnose import diagnose_adme
-        from adme_studio.mpo.scoring import compute_mpo_score
+        from molply_adme.adme.diagnose import diagnose_adme
+        from molply_adme.mpo.scoring import compute_mpo_score
 
         physchems: List[PhysChemProperties] = []
         mols: List[Chem.Mol] = []

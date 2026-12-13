@@ -1,5 +1,5 @@
-from adme_studio.adme.diagnose import diagnose_adme
-from adme_studio.adme.predictor import (
+from molply_adme.adme.diagnose import diagnose_adme
+from molply_adme.adme.predictor import (
     ADMEPredictor,
     is_admet_ai_available,
     predict_adme_batch,

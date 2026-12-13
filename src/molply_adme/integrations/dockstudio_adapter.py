@@ -1,7 +1,7 @@
 """
 Optional DockStudio Plugin Adapter.
 
-ADME Studio runs 100% standalone without DockStudio installed.
+MolPly-ADME runs 100% standalone without DockStudio installed.
 When `dockstudio` is added later (`uv add git+https://github.com/sbtimlee-git/dockstudio.git`),
 this adapter automatically unlocks:
   1. Batch AutoDock Vina affinity & Ligand Efficiency (LE) re-scoring for Top-K ADME candidates
@@ -15,7 +15,7 @@ import re
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from adme_studio.core.models import DockingEvaluation, ModificationCandidate
+from molply_adme.core.models import DockingEvaluation, ModificationCandidate
 
 
 def is_dockstudio_available() -> bool:
