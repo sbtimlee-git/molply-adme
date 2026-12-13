@@ -1,10 +1,10 @@
 # ADME Studio
 
-- **발표 자료 (GitHub Pages 웹 슬라이드)**: https://sbtimlee-git.github.io/adme-studio/
+- **라이브 웹 앱 (GitHub Pages — 설치 없이 브라우저에서 즉시 실행)**: https://sbtimlee-git.github.io/adme-studio/
 - **발표 자료 (PowerPoint 다운로드)**: [docs/ADME_Studio_Presentation.pptx](docs/ADME_Studio_Presentation.pptx)
 
 웹 기반 **분자 ADME(+Tox) 예측 및 의약화학 구조 변형(Lead Optimization) 추천 워크벤치**입니다.  
-[`ChemSketch`](https://github.com/sbtimlee-git/chemsketch) 2D 구조 에디터를 양방향 임베드하여 분자 드로잉 · 시각적 골격 잠금(Scaffold Lock) · 취약 부위 컬러 피드백을 지원하며, 단독(Standalone)으로 실행한 뒤 필요 시 [`DockStudio`](https://github.com/sbtimlee-git/dockstudio)를 플러그인으로 연결해 타깃 결합력(Vina ΔG) 동시 최적화까지 확장할 수 있습니다.
+GitHub Pages에서는 OpenChemLib + OSIRIS 독성/약물유사성 예측기 + [`ChemSketch`](https://github.com/sbtimlee-git/chemsketch) 2D 에디터를 100% 브라우저 클라이언트 사이드로 실행하며, 로컬 Python 버전에서는 `ADMET-AI`(Chemprop-RDKit + DrugBank 백분위) 및 선택적 [`DockStudio`](https://github.com/sbtimlee-git/dockstudio) 플러그인(AutoDock Vina 결합력 동시 최적화)까지 확장할 수 있습니다.
 
 ## 주요 기능
 

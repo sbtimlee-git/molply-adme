@@ -7,3 +7,4 @@ build/
 *.egg-info/
 runs/
 .DS_Store
+web/node_modules/
