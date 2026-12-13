@@ -2,7 +2,7 @@
 # Sync the latest MolPly production build from GitHub into src/molply_adme/sketcher_dist/
 set -euo pipefail
 
-REPO_URL="${MOLPLY_REPO:-https://github.com/sbtimlee-git/chemsketch.git}"
+REPO_URL="${MOLPLY_REPO:-https://github.com/sbtimlee-git/molply.git}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 TARGET_DIR="${SCRIPT_DIR}/../src/molply_adme/sketcher_dist"
 TMP_DIR="$(mktemp -d)"

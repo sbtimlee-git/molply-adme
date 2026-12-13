@@ -334,7 +334,7 @@ def main() -> None:
         """
         <div class="adme-hero">
           <h2>🧪 MolPly-ADME — 분자 ADME(+Tox) 예측 & 구조 변형 추천 워크벤치</h2>
-          <p>ChemSketch 2D 구조 입력 · Dimorphite-DL pH 7.4 이온화 · ADME 병목 진단 · 의약화학 구조 변형 MPO 랭킹 · Optional DockStudio 연동</p>
+          <p>MolPly 2D 구조 입력 · Dimorphite-DL pH 7.4 이온화 · ADME 병목 진단 · 의약화학 구조 변형 MPO 랭킹 · Optional DockStudio 연동</p>
         </div>
         """,
         unsafe_allow_html=True,
@@ -396,7 +396,7 @@ def main() -> None:
     # -----------------------------------------------------------------------
     tab_input, tab_adme, tab_opt, tab_dock = st.tabs(
         [
-            "1. 분자 입력 (ChemSketch)",
+            "1. 분자 입력 (MolPly)",
             "2. ADME(+T) 예측 & 진단",
             "3. 구조 변형 추천 (Lead Opt)",
             "4. DockStudio 연동 (선택)",
@@ -422,7 +422,7 @@ def main() -> None:
 
         with col_smi:
             smi_input = st.text_input(
-                "현재 활성 SMILES (직접 입력 또는 아래 ChemSketch에서 적용)",
+                "현재 활성 SMILES (직접 입력 또는 아래 MolPly에서 적용)",
                 value=st.session_state["current_smiles"],
             )
             if smi_input.strip() and smi_input.strip() != st.session_state["current_smiles"]:
@@ -437,12 +437,12 @@ def main() -> None:
 
         if has_local_chemsketch_dist():
             st.caption(
-                "✏️ 아래 **ChemSketch**에서 분자를 그린 뒤 우측 상단 **`MolPly-ADME 적용`** 버튼을 누르세요. "
+                "✏️ 아래 **MolPly**에서 분자를 그린 뒤 우측 상단 **`MolPly-ADME 적용`** 버튼을 누르세요. "
                 "*(팁: 선택/올가미 도구로 핵심 골격 원자를 선택한 채 `MolPly-ADME 적용`을 누르면 **시각적 Scaffold Lock**이 자동 설정됩니다!)*"
             )
         else:
             st.info(
-                "로컬 `sketcher_dist/` 번들이 없어 GitHub Pages ChemSketch를 미리보기로 표시합니다. "
+                "로컬 `sketcher_dist/` 번들이 없어 GitHub Pages MolPly를 미리보기로 표시합니다. "
                 "`scripts/sync_chemsketch.sh` 실행 시 양방향 컴포넌트가 활성화됩니다."
             )
 
@@ -450,7 +450,7 @@ def main() -> None:
         hl_col1, hl_col2 = st.columns([2.2, 2.8])
         with hl_col1:
             show_hl = st.toggle(
-                "🎨 ChemSketch 캔버스에 ADME 취약 부위 컬러 표시",
+                "🎨 MolPly 캔버스에 ADME 취약 부위 컬러 표시",
                 value=bool(st.session_state["show_canvas_highlights"]),
                 help="PAINS/Brenk(빨강), hERG 염기성 아민(보라), CYP 대사 취약 부위(주황), 잠긴 골격(파랑)을 에디터에 직접 표시합니다.",
             )
@@ -460,7 +460,7 @@ def main() -> None:
             if locked_atoms:
                 frag_note = f" (`{st.session_state['locked_frag_smiles']}`)" if st.session_state.get("locked_frag_smiles") else ""
                 b_txt, b_clr = st.columns([3.5, 1.0])
-                b_txt.success(f"🔒 ChemSketch 선택 골격 잠금 활성: **{len(locked_atoms)}개 원자**{frag_note}")
+                b_txt.success(f"🔒 MolPly 선택 골격 잠금 활성: **{len(locked_atoms)}개 원자**{frag_note}")
                 if b_clr.button("잠금 해제", key="clear_visual_lock_t1", use_container_width=True):
                     st.session_state["locked_atom_indices"] = []
                     st.session_state["locked_frag_smiles"] = None
@@ -492,7 +492,7 @@ def main() -> None:
             if new_smi and sig != st.session_state.get("last_sketcher_sig"):
                 st.session_state["last_sketcher_sig"] = sig
                 st.session_state["current_smiles"] = new_smi
-                st.session_state["current_name"] = str(sketch_payload.get("name") or "ChemSketch Molecule")
+                st.session_state["current_name"] = str(sketch_payload.get("name") or "MolPly Molecule")
                 if sel_raw and sketch_payload.get("molfile"):
                     mapped_idx, frag_smi = map_molfile_atoms_to_canonical(
                         str(sketch_payload["molfile"]), [int(i) for i in sel_raw]
@@ -504,7 +504,7 @@ def main() -> None:
                     st.session_state["locked_frag_smiles"] = None
                 st.session_state["adme_report"] = None
                 st.session_state["opt_result"] = None
-                st.success(f"ChemSketch 구조 수신 완료: `{new_smi}`")
+                st.success(f"MolPly 구조 수신 완료: `{new_smi}`")
                 run_now = True
 
         if run_now:
@@ -688,7 +688,7 @@ def main() -> None:
             with opt_f2:
                 vis_locks: List[int] = st.session_state["locked_atom_indices"]
                 if vis_locks:
-                    st.info(f"🔒 ChemSketch 시각적 골격 잠금 적용 중: **{len(vis_locks)}개 원자** 보호")
+                    st.info(f"🔒 MolPly 시각적 골격 잠금 적용 중: **{len(vis_locks)}개 원자** 보호")
 
             if run_opt_btn:
                 with st.spinner("SMARTS + MMP 변형 생성 → 배치 ADME 재예측 → MPO 랭킹 산출 중..."):
@@ -820,7 +820,7 @@ def main() -> None:
                             with c_act:
                                 st.write("")
                                 if st.button(
-                                    "✏️ ChemSketch로 수정",
+                                    "✏️ MolPly로 수정",
                                     key=f"promote_{cand.rank}_{cand.rule_id}",
                                     use_container_width=True,
                                 ):
@@ -829,7 +829,7 @@ def main() -> None:
                                         name=f"R{len(st.session_state['history'])+1}_{cand.rule_id}",
                                         bump_sketcher=True,
                                     )
-                                    st.toast("후보 분자를 ChemSketch 및 기준 분자로 승격했습니다! '1. 분자 입력' 탭을 확인하세요.")
+                                    st.toast("후보 분자를 MolPly 및 기준 분자로 승격했습니다! '1. 분자 입력' 탭을 확인하세요.")
                                     st.rerun()
 
     # =======================================================================

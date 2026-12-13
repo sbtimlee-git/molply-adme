@@ -25,7 +25,7 @@ interface MolPlyEmbedProps {
   onExport: (payload: MolPlyPayload) => void;
 }
 
-export const DEFAULT_MOLPLY_URL = 'https://sbtimlee-git.github.io/chemsketch/';
+export const DEFAULT_MOLPLY_URL = 'https://sbtimlee-git.github.io/molply/';
 
 function normalizeBaseUrl(raw: string): string {
   const trimmed = raw.trim();
@@ -194,7 +194,7 @@ export const MolPlyEmbed = React.forwardRef<MolPlyEmbedHandle, MolPlyEmbedProps>
               style={{ fontSize: 12, padding: '6px 9px' }}
               value={urlDraft}
               onChange={(e) => setUrlDraft(e.target.value)}
-              placeholder="https://sbtimlee-git.github.io/chemsketch/"
+              placeholder="https://sbtimlee-git.github.io/molply/"
             />
             <button
               type="button"

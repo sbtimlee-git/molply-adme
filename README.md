@@ -1,15 +1,16 @@
 # MolPly-ADME
 
-- **라이브 웹 앱 (GitHub Pages — 설치 없이 브라우저에서 즉시 실행)**: https://sbtimlee-git.github.io/adme-studio/
+- **라이브 웹 앱 (GitHub Pages — 설치 없이 브라우저에서 즉시 실행)**: https://sbtimlee-git.github.io/molply-adme/
+- **GitHub 저장소**: https://github.com/sbtimlee-git/molply-adme
 - **발표 자료 (PowerPoint 다운로드)**: [docs/MolPly_ADME_Presentation.pptx](docs/MolPly_ADME_Presentation.pptx)
 
 웹 기반 **분자 ADME(+Tox) 예측 및 의약화학 구조 변형(Lead Optimization) 추천 워크벤치 — MolPly-ADME**입니다.  
-GitHub Pages 웹 버전은 최신 [`MolPly`](https://sbtimlee-git.github.io/chemsketch/) 라이브 배포를 `iframe` (`postMessage` 브릿지)으로 **실시간 연동**하고 OpenChemLib OSIRIS 독성/약물유사성 예측기를 브라우저에서 직접 실행합니다. 로컬 Python 버전에서는 `ADMET-AI`(Chemprop-RDKit + DrugBank 백분위) 및 선택적 [`DockStudio`](https://github.com/sbtimlee-git/dockstudio) 플러그인(AutoDock Vina 결합력 동시 최적화)까지 확장할 수 있습니다.
+GitHub Pages 웹 버전은 최신 [`MolPly`](https://sbtimlee-git.github.io/molply/) 라이브 배포를 `iframe` (`postMessage` 브릿지)으로 **실시간 연동**하고 OpenChemLib OSIRIS 독성/약물유사성 예측기를 브라우저에서 직접 실행합니다. 로컬 Python 버전에서는 `ADMET-AI`(Chemprop-RDKit + DrugBank 백분위) 및 선택적 [`DockStudio`](https://github.com/sbtimlee-git/dockstudio) 플러그인(AutoDock Vina 결합력 동시 최적화)까지 확장할 수 있습니다.
 
 ## 주요 기능
 
 - **실시간 `MolPly` 2D 에디터 양방향 연동**:
-  - `MolPly` 라이브 웹 앱(`https://sbtimlee-git.github.io/chemsketch/?embed=1`)을 실시간 임베드하여 분자 드로잉 변경 시 즉시 ADME MPO 점수가 갱신되며, 추천 변형 후보를 클릭 한 번(`✏️ MolPly로 수정`)으로 다시 캔버스에 불러와 2차·3차 최적화
+  - `MolPly` 라이브 웹 앱(`https://sbtimlee-git.github.io/molply/?embed=1`)을 실시간 임베드하여 분자 드로잉 변경 시 즉시 ADME MPO 점수가 갱신되며, 추천 변형 후보를 클릭 한 번(`✏️ MolPly로 수정`)으로 다시 캔버스에 불러와 2차·3차 최적화
   - 로컬 Python 버전에서는 `scripts/chemsketch_adme_bridge.patch` 기반 시각적 Scaffold Lock 및 캔버스 취약 부위 하이라이트도 지원
 - **생리적 pH 7.4 이온화 & 물리화학 프로파일**: Dimorphite-DL Microstates(로컬) / pH 7.4 이온화 추정(웹), MW, cLogP, LogD7.4, TPSA, HBD/HBA, QED, SA Score, Fsp3, Lipinski Ro5, Veber, Pfizer CNS MPO, PAINS/Brenk 경고
 - **듀얼 ADME(+Tox) 예측 엔진**:

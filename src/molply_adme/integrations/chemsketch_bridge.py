@@ -1,4 +1,4 @@
-"""Streamlit Custom Component bridge for sbtimlee-git/chemsketch."""
+"""Streamlit Custom Component bridge for sbtimlee-git/molply."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ from typing import Any, Dict, Optional
 import streamlit.components.v1 as components
 
 _DIST_DIR = Path(__file__).resolve().parent.parent / "sketcher_dist"
-_LIVE_CHEMSKETCH_URL = "https://sbtimlee-git.github.io/chemsketch/?embed=1"
+_LIVE_CHEMSKETCH_URL = "https://sbtimlee-git.github.io/molply/?embed=1"
 
 _component_func = None
 

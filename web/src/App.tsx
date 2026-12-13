@@ -109,11 +109,13 @@ export const App: React.FC = () => {
 
   const [molplyUrl, setMolplyUrl] = useState<string>(() => {
     try {
-      return (
+      const saved =
         window.localStorage.getItem(MOLPLY_URL_STORAGE_KEY) ||
-        window.localStorage.getItem('adme_studio_molply_url') ||
-        DEFAULT_MOLPLY_URL
-      );
+        window.localStorage.getItem('adme_studio_molply_url');
+      if (!saved || saved.includes('sbtimlee-git.github.io/chemsketch')) {
+        return DEFAULT_MOLPLY_URL;
+      }
+      return saved;
     } catch {
       return DEFAULT_MOLPLY_URL;
     }
@@ -318,7 +320,7 @@ export const App: React.FC = () => {
           </select>
           <a
             className="adme-top-link"
-            href="https://github.com/sbtimlee-git/adme-studio"
+            href="https://github.com/sbtimlee-git/molply-adme"
             target="_blank"
             rel="noopener noreferrer"
           >
@@ -869,8 +871,8 @@ export const App: React.FC = () => {
                   overflowX: 'auto',
                 }}
               >
-{`git clone https://github.com/sbtimlee-git/adme-studio.git
-cd adme-studio
+{`git clone https://github.com/sbtimlee-git/molply-adme.git
+cd molply-adme
 uv sync --extra ai
 uv run streamlit run src/molply_adme/app.py`}
               </pre>
