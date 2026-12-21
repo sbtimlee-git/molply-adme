@@ -1,12 +1,17 @@
 import * as OCL from 'openchemlib';
 import { findSmartsMatches, parseSmartsCached, predictADME, standardizeMolecule } from './predictor';
+import { analyzeRegionTopology, findBestLinkerRegion, generateRegionCandidates, RawGeneratedCandidate } from './regionEngine';
 import {
   ADMEReport,
   BottleneckKey,
+  CandidateSortMode,
   MMPEvidence,
   ModificationCandidate,
+  ModificationStrategyGroup,
   OptimizationResult,
+  RegionSelectionMode,
   TargetProfilePreset,
+  isBro5Preset,
 } from './types';
 
 interface GraphRule {
@@ -14,6 +19,7 @@ interface GraphRule {
   name: string;
   category: BottleneckKey;
   strategyTag: string;
+  strategyGroup?: Exclude<ModificationStrategyGroup, 'all'>;
   sourceEngine: 'SMARTS' | 'MMP-Empirical';
   mmpEvidence?: MMPEvidence;
   rationale: string;
@@ -372,12 +378,83 @@ export const WEB_TRANSFORM_RULES: GraphRule[] = [
     name: '아닐린(-NH2) → 아세트아마이드(-NHAc)',
     category: 'alerts',
     strategyTag: '아닐린 독성 완화',
+    strategyGroup: 'permeability',
     sourceEngine: 'SMARTS',
     rationale: '아닐린의 AMES 변이원성·반응성 대사체 위험을 아세틸화로 완화합니다.',
     matchSmarts: '[c][NH2]',
     op: { kind: 'addGroup', anchorIdx: 1, attachFragSmiles: '[U]C(=O)C' },
   },
+
+  // ---- bRo5 / PROTAC / Cyclic Peptide Specific Rules ----
+  {
+    id: 'bro5_amide_n_methyl',
+    name: '[bRo5] 2차 아마이드(NH) → N-메틸 아마이드 (HBD 마스킹)',
+    category: 'hbd_masking',
+    strategyTag: 'N-메틸화 (투과도 ↑)',
+    strategyGroup: 'permeability',
+    sourceEngine: 'MMP-Empirical',
+    mmpEvidence: { source: 'MMP-Empirical', pairCount: 1840, medianDeltaLogP: 0.35, medianDeltaLogS: 0.15 },
+    rationale: '고리형 펩타이드·PROTAC의 노출 아마이드 NH를 N-Me로 차폐해 탈수화 에너지를 줄이고 세포/경구 막 투과도를 크게 높입니다.',
+    matchSmarts: '[#6](=O)[NH1][#6]',
+    op: { kind: 'addGroup', anchorIdx: 2, attachFragSmiles: '[U]C' },
+  },
+  {
+    id: 'bro5_amide_to_depsipeptide',
+    name: '[bRo5] 2차 아마이드(NH) → 에스터/뎁시펩타이드 (-C(=O)O-)',
+    category: 'hbd_masking',
+    strategyTag: '뎁시펩타이드 (HBD 제거)',
+    strategyGroup: 'heteroatom',
+    sourceEngine: 'SMARTS',
+    rationale: '아마이드 NH를 에스터 산소로 교체해 HBD를 1개 제거하는 고리형 펩타이드 막 투과도 향상 전략입니다.',
+    matchSmarts: '[#6](=O)[NH1][#6]',
+    op: { kind: 'mutateAtoms', mutations: [{ matchIdx: 2, atomicNo: 8 }] },
+  },
+  {
+    id: 'bro5_aliph_oh_to_ome',
+    name: '[bRo5] 지방족/측쇄 -OH → -OMe (HBD 마스킹)',
+    category: 'hbd_masking',
+    strategyTag: '측쇄 OH 마스킹',
+    strategyGroup: 'permeability',
+    sourceEngine: 'SMARTS',
+    rationale: '세린/트레오닌 또는 링커 알코올의 HBD를 메틸화로 마스킹해 bRo5 투과도를 높이고 P-gp 배출을 억제합니다.',
+    matchSmarts: '[CX4][OX2H1]',
+    op: { kind: 'addGroup', anchorIdx: 1, attachFragSmiles: '[U]C' },
+  },
+  {
+    id: 'bro5_nh_linker_to_nme',
+    name: '[bRo5] 링커 2차 아민(-NH-) → 3차 N-Me 아민',
+    category: 'hbd_masking',
+    strategyTag: 'PROTAC 부착부 HBD 제거',
+    strategyGroup: 'permeability',
+    sourceEngine: 'SMARTS',
+    rationale: 'CRBN/VHL 링커 부착부의 2차 아민(-NH-)을 메틸화해 경구 PROTAC HBD 기준(≤4) 달성을 돕습니다.',
+    matchSmarts: '[c][NH1][CX4]',
+    op: { kind: 'addGroup', anchorIdx: 1, attachFragSmiles: '[U]C' },
+  },
+  {
+    id: 'bro5_peg_ether_to_cf2',
+    name: '[bRo5] 링커 메틸렌(-CH2-) → -CF2- (대사 차단)',
+    category: 'metabolism',
+    strategyTag: '링커 CYP 산화 차단',
+    strategyGroup: 'metabolic',
+    sourceEngine: 'SMARTS',
+    rationale: 'PROTAC 알킬/PEG 링커의 산화 취약 메틸렌에 불소를 도입해 대사 안정성을 높입니다.',
+    matchSmarts: '[O][CH2][CH2][O]',
+    op: { kind: 'addGroup', anchorIdx: 1, attachFragSmiles: '[U]F' },
+  },
 ];
+
+function inferStrategyGroup(rule: GraphRule): Exclude<ModificationStrategyGroup, 'all'> {
+  if (rule.strategyGroup) return rule.strategyGroup;
+  if (rule.id.includes('oxetane') || rule.id.includes('1mecpr') || rule.id.includes('bcp')) return 'rigid_3d';
+  if (rule.id.includes('pyr') || rule.id.includes('aminopyridine') || rule.id.includes('tetrazole')) return 'heteroatom';
+  if (rule.category === 'solubility' || rule.id.includes('morpholine') || rule.id.includes('so2') || rule.id.includes('2oxopiperazine')) return 'polar';
+  if (rule.category === 'metabolism' || rule.id.includes('_f') || rule.id.includes('cf3') || rule.id.includes('chf2') || rule.id.includes('cn')) return 'metabolic';
+  if (rule.category === 'permeability' || rule.category === 'bbb' || rule.category === 'hbd_masking') return 'permeability';
+  if (rule.category === 'flexibility') return 'rigid_3d';
+  if (rule.id.includes('nme_to_nh') || rule.id.includes('cl_to_f')) return 'simplify';
+  return 'polar';
+}
 
 function attachFragmentToCopy(copy: OCL.Molecule, anchorAtomIdx: number, fragSmiles: string): boolean {
   if (!fragSmiles) return true;
@@ -424,6 +501,7 @@ function applyRule(
   parentMol: OCL.Molecule,
   rule: GraphRule,
   lockedAtomSet: Set<number>,
+  targetAtomSet: Set<number>,
   lockedQuery: OCL.Molecule | null,
   parentLockCount: number
 ): string[] {
@@ -434,7 +512,6 @@ function applyRule(
   const seenLocal = new Set<string>();
 
   for (const match of matches) {
-    // Check visual atom lock: do not mutate/delete any locked atom
     const touchedAtoms: number[] = [];
     if (rule.op.kind === 'replaceSub') {
       for (const r of rule.op.removeIdxs) touchedAtoms.push(match[r]);
@@ -443,7 +520,13 @@ function applyRule(
     } else if (rule.op.kind === 'addGroup') {
       touchedAtoms.push(match[rule.op.anchorIdx]);
     }
+
+    // Visual Scaffold Lock: do not touch any locked atom
     if (lockedAtomSet.size > 0 && touchedAtoms.some((a) => lockedAtomSet.has(a))) {
+      continue;
+    }
+    // Target Region Modify Mode: edited atoms must overlap the user-selected region
+    if (targetAtomSet.size > 0 && !touchedAtoms.some((a) => targetAtomSet.has(a))) {
       continue;
     }
 
@@ -472,7 +555,6 @@ function applyRule(
       }
 
       copy.ensureHelperArrays(OCL.Molecule.cHelperRings);
-      // Must be single connected valid molecule with no abnormal valences
       if (copy.getFragments().length !== 1) continue;
       let badValence = false;
       for (let i = 0; i < copy.getAllAtoms(); i++) {
@@ -483,7 +565,6 @@ function applyRule(
       }
       if (badValence) continue;
 
-      // Verify SMARTS Scaffold Lock preserved intact
       if (lockedQuery) {
         const sss = new OCL.SSSearcher();
         sss.setMol(lockedQuery, copy);
@@ -494,7 +575,6 @@ function applyRule(
 
       const smi = copy.toIsomericSmiles();
       if (!smi || seenLocal.has(smi)) continue;
-      // Round-trip sanity check
       const check = OCL.Molecule.fromSmiles(smi);
       if (check.getAllAtoms() === 0) continue;
       const canon = check.toIsomericSmiles();
@@ -523,6 +603,83 @@ function computeSimilarity(smilesA: string, smilesB: string): number {
   }
 }
 
+const DIVERSITY_GROUP_ORDER: Array<Exclude<ModificationStrategyGroup, 'all'>> = [
+  'polar',
+  'rigid_3d',
+  'metabolic',
+  'heteroatom',
+  'permeability',
+  'simplify',
+];
+
+/**
+ * Filter by strategy group and rank either by diversity-balanced round-robin or specific ADME objective.
+ */
+export function rankAndFilterCandidates(
+  allCandidates: ModificationCandidate[],
+  strategyFilter: ModificationStrategyGroup = 'all',
+  sortMode: CandidateSortMode = 'diverse',
+  topK = 18
+): ModificationCandidate[] {
+  const pool =
+    strategyFilter === 'all'
+      ? [...allCandidates]
+      : allCandidates.filter((c) => c.strategyGroup === strategyFilter);
+
+  const byMpo = (a: ModificationCandidate, b: ModificationCandidate) => {
+    if (b.report.mpoScore !== a.report.mpoScore) return b.report.mpoScore - a.report.mpoScore;
+    return a.report.physchem.saScore - b.report.physchem.saScore;
+  };
+
+  let ordered: ModificationCandidate[];
+  if (sortMode === 'solubility') {
+    ordered = [...pool].sort(
+      (a, b) =>
+        b.report.endpoints.solubility_logs.value - a.report.endpoints.solubility_logs.value || byMpo(a, b)
+    );
+  } else if (sortMode === 'permeability') {
+    ordered = [...pool].sort(
+      (a, b) =>
+        a.report.physchem.hbd - b.report.physchem.hbd ||
+        b.report.endpoints.caco2.value - a.report.endpoints.caco2.value ||
+        byMpo(a, b)
+    );
+  } else if (sortMode === 'rigid') {
+    ordered = [...pool].sort(
+      (a, b) =>
+        a.report.physchem.abbvieMps - b.report.physchem.abbvieMps ||
+        a.report.physchem.rotatableBonds - b.report.physchem.rotatableBonds ||
+        byMpo(a, b)
+    );
+  } else if (sortMode === 'diverse' && strategyFilter === 'all') {
+    // Diversity-balanced round-robin across the 6 medicinal chemistry strategy families
+    const buckets = new Map<Exclude<ModificationStrategyGroup, 'all'>, ModificationCandidate[]>();
+    for (const g of DIVERSITY_GROUP_ORDER) buckets.set(g, []);
+    for (const c of [...pool].sort(byMpo)) {
+      buckets.get(c.strategyGroup)?.push(c);
+    }
+    ordered = [];
+    let added = true;
+    let roundIdx = 0;
+    while (added && ordered.length < topK) {
+      added = false;
+      for (const g of DIVERSITY_GROUP_ORDER) {
+        const list = buckets.get(g)!;
+        if (roundIdx < list.length) {
+          ordered.push(list[roundIdx]);
+          added = true;
+          if (ordered.length >= topK) break;
+        }
+      }
+      roundIdx++;
+    }
+  } else {
+    ordered = [...pool].sort(byMpo);
+  }
+
+  return ordered.slice(0, topK).map((c, idx) => ({ ...c, rank: idx + 1 }));
+}
+
 export function optimizeMoleculeWeb(options: {
   parentSmiles: string;
   parentName?: string;
@@ -531,24 +688,35 @@ export function optimizeMoleculeWeb(options: {
   targetCategories?: BottleneckKey[];
   lockedSmarts?: string;
   lockedAtomIndices?: number[];
+  selectedAtomIndices?: number[];
+  selectionMode?: RegionSelectionMode;
   includeMmp?: boolean;
   maxSaScore?: number;
+  sortMode?: CandidateSortMode;
   topK?: number;
 }): OptimizationResult {
   const t0 = performance.now();
   const parent = predictADME(options.parentSmiles, options.parentName ?? 'Parent', options.tpp, options.ph, { skipOsirisTox: true });
   const { mol: parentMol, canonicalSmiles: parentCanon } = standardizeMolecule(parent.smiles);
 
+  const bro5 = isBro5Preset(options.tpp) || parent.physchem.mw > 500;
+  const selectionMode: RegionSelectionMode = options.selectionMode ?? 'modify';
+  const rawSelected = options.selectedAtomIndices ?? [];
+  const regionTopology = analyzeRegionTopology(parentMol, rawSelected);
+
   const chosenCats: BottleneckKey[] =
     options.targetCategories && options.targetCategories.length > 0
       ? [...options.targetCategories]
       : parent.issues.length > 0
       ? parent.issues.map((i) => i.bottleneckKey)
+      : bro5
+      ? ['flexibility', 'hbd_masking', 'solubility']
       : ['lipophilicity', 'solubility', 'metabolism'];
 
   const catSet = new Set<BottleneckKey>(chosenCats);
   if (catSet.has('solubility')) catSet.add('lipophilicity');
   if (catSet.has('bbb')) catSet.add('permeability');
+  if (catSet.has('permeability')) catSet.add('hbd_masking');
 
   let lockedQuery: OCL.Molecule | null = null;
   let parentLockCount = 0;
@@ -571,116 +739,217 @@ export function optimizeMoleculeWeb(options: {
     }
   }
 
-  const lockedAtomSet = new Set(options.lockedAtomIndices ?? []);
-  const includeMmp = options.includeMmp !== false;
-  const maxSa = options.maxSaScore ?? 6.5;
+  const lockedAtomSet = new Set<number>(options.lockedAtomIndices ?? []);
+  const targetAtomSet = new Set<number>();
+  if (selectionMode === 'lock' && regionTopology.selectedAtoms.length > 0) {
+    for (const a of regionTopology.selectedAtoms) lockedAtomSet.add(a);
+  } else if (selectionMode === 'modify' && regionTopology.selectedAtoms.length > 0) {
+    for (const a of regionTopology.selectedAtoms) targetAtomSet.add(a);
+  }
 
-  const activeRules = WEB_TRANSFORM_RULES.filter(
-    (r) => (includeMmp || r.sourceEngine !== 'MMP-Empirical') && catSet.has(r.category)
-  );
-  const fallbackRules = WEB_TRANSFORM_RULES.filter(
-    (r) => (includeMmp || r.sourceEngine !== 'MMP-Empirical') && !catSet.has(r.category)
-  );
+  const includeMmp = options.includeMmp !== false;
+  const maxMw = bro5 ? Math.max(1550, parent.physchem.mw + 320) : 780;
+  const maxSa = options.maxSaScore ?? (bro5 ? Math.min(9.5, Math.max(8.5, parent.physchem.saScore + 1.5)) : 6.8);
 
   const seenGlobal = new Set<string>([parentCanon]);
-  const candidates: ModificationCandidate[] = [];
+  const allCandidates: ModificationCandidate[] = [];
 
-  const runRuleList = (rules: GraphRule[]) => {
-    for (const rule of rules) {
-      const prods = applyRule(parentMol, rule, lockedAtomSet, lockedQuery, parentLockCount);
+  const scoreAndPush = (raw: RawGeneratedCandidate) => {
+    if (seenGlobal.has(raw.smiles)) return;
+    seenGlobal.add(raw.smiles);
+    try {
+      // Respect SMARTS Scaffold Lock if supplied
+      if (lockedQuery) {
+        const cmol = OCL.Molecule.fromSmiles(raw.smiles);
+        cmol.ensureHelperArrays(OCL.Molecule.cHelperRings);
+        const sss = new OCL.SSSearcher();
+        sss.setMol(lockedQuery, cmol);
+        sss.findFragmentInMolecule();
+        const cnt = (sss.getMatchList() ?? []).length;
+        if (parentLockCount > 0 ? cnt < parentLockCount : cnt === 0) return;
+      }
+
+      const rep = predictADME(raw.smiles, raw.ruleName, options.tpp, options.ph, { skipOsirisTox: true });
+      if (rep.physchem.mw > maxMw || rep.physchem.saScore > maxSa) return;
+
+      const deltaMpo = Math.round((rep.mpoScore - parent.mpoScore) * 10) / 10;
+      const deltaMetrics: Record<string, number> = {
+        MPO: deltaMpo,
+        cLogP: Math.round((rep.physchem.clogp - parent.physchem.clogp) * 100) / 100,
+        LogS: Math.round((rep.endpoints.solubility_logs.value - parent.endpoints.solubility_logs.value) * 100) / 100,
+        TPSA: Math.round((rep.physchem.tpsa - parent.physchem.tpsa) * 10) / 10,
+        HBD: rep.physchem.hbd - parent.physchem.hbd,
+        RotB: rep.physchem.rotatableBonds - parent.physchem.rotatableBonds,
+        MPS: Math.round((rep.physchem.abbvieMps - parent.physchem.abbvieMps) * 10) / 10,
+        CYP3A4: Math.round((rep.endpoints.cyp3a4_inh.value - parent.endpoints.cyp3a4_inh.value) * 1000) / 1000,
+        CYP2D6: Math.round((rep.endpoints.cyp2d6_inh.value - parent.endpoints.cyp2d6_inh.value) * 1000) / 1000,
+        hERG: Math.round((rep.endpoints.herg.value - parent.endpoints.herg.value) * 1000) / 1000,
+        SA: Math.round((rep.physchem.saScore - parent.physchem.saScore) * 100) / 100,
+      };
+
+      const improvedTags: string[] = [];
+      const tradeoffTags: string[] = [];
+      if (deltaMetrics.LogS >= 0.3) improvedTags.push(`용해도 ↑ (+${deltaMetrics.LogS.toFixed(2)})`);
+      else if (deltaMetrics.LogS <= -0.45) tradeoffTags.push(`용해도 ↓ (${deltaMetrics.LogS.toFixed(2)})`);
+      if (deltaMetrics.cLogP <= -0.35 && parent.physchem.clogp > (bro5 ? 4.2 : 2.8))
+        improvedTags.push(`cLogP ↓ (${deltaMetrics.cLogP.toFixed(2)})`);
+      if (deltaMetrics.hERG <= -0.05) improvedTags.push(`hERG ↓ (${deltaMetrics.hERG.toFixed(2)})`);
+      else if (deltaMetrics.hERG >= 0.08) tradeoffTags.push(`hERG ↑ (+${deltaMetrics.hERG.toFixed(2)})`);
+      if (deltaMetrics.CYP2D6 <= -0.06) improvedTags.push(`CYP2D6 ↓ (${deltaMetrics.CYP2D6.toFixed(2)})`);
+      if (deltaMetrics.CYP3A4 <= -0.05) improvedTags.push(`CYP3A4 ↓ (${deltaMetrics.CYP3A4.toFixed(2)})`);
+      if (deltaMetrics.RotB <= -2) improvedTags.push(`강직화 RotB ${deltaMetrics.RotB}`);
+      else if (bro5 && deltaMetrics.RotB >= 3) tradeoffTags.push(`유연성 ↑ (RotB +${deltaMetrics.RotB})`);
+      if (bro5 && deltaMetrics.MPS <= -1.5) improvedTags.push(`AbbVie MPS ${deltaMetrics.MPS.toFixed(1)}`);
+      if (deltaMetrics.HBD <= -1) improvedTags.push(`HBD 마스킹 (${deltaMetrics.HBD})`);
+      else if (bro5 && deltaMetrics.HBD >= 2) tradeoffTags.push(`HBD ↑ (+${deltaMetrics.HBD})`);
+      if (deltaMetrics.TPSA <= -12 && (bro5 || options.tpp === 'cns'))
+        improvedTags.push(`TPSA ${deltaMetrics.TPSA.toFixed(0)} Å²`);
+
+      const pAlerts = parent.physchem.alerts.filter((a) => a.catalog === 'PAINS' || a.catalog === 'BRENK').length;
+      const cAlerts = rep.physchem.alerts.filter((a) => a.catalog === 'PAINS' || a.catalog === 'BRENK').length;
+      if (cAlerts < pAlerts) improvedTags.push('구조경고 해소');
+
+      allCandidates.push({
+        rank: 0,
+        name: raw.ruleName,
+        smiles: rep.smiles,
+        ruleId: raw.ruleId,
+        ruleName: raw.ruleName,
+        category: raw.category,
+        strategyTag: raw.strategyTag,
+        strategyGroup: raw.strategyGroup,
+        rationale: raw.rationale,
+        sourceEngine: raw.sourceEngine,
+        mmpEvidence: raw.mmpEvidence,
+        report: rep,
+        deltaMpo,
+        deltaMetrics,
+        improvedTags,
+        tradeoffTags,
+        similarityToParent: computeSimilarity(parent.smiles, rep.smiles),
+      });
+    } catch {
+      // skip invalid
+    }
+  };
+
+  // 1. If user specified a target position or region in 'modify' mode, run rich site/region/linker engine FIRST!
+  if (selectionMode === 'modify' && regionTopology.kind !== 'none') {
+    const regionRaw = generateRegionCandidates(parentMol, parentCanon, regionTopology);
+    for (const raw of regionRaw) {
+      if (!includeMmp && raw.sourceEngine === 'MMP-Empirical') continue;
+      scoreAndPush(raw);
+    }
+
+    // Also run curated SMARTS/MMP rules that specifically touch the selected region
+    const curatedRules = WEB_TRANSFORM_RULES.filter((r) => includeMmp || r.sourceEngine !== 'MMP-Empirical');
+    for (const rule of curatedRules) {
+      const prods = applyRule(parentMol, rule, lockedAtomSet, targetAtomSet, lockedQuery, parentLockCount);
       for (const smi of prods) {
-        if (seenGlobal.has(smi)) continue;
-        seenGlobal.add(smi);
-        try {
-          const rep = predictADME(smi, rule.name, options.tpp, options.ph, { skipOsirisTox: true });
-          if (rep.physchem.mw > 750 || rep.physchem.saScore > maxSa) continue;
+        scoreAndPush({
+          smiles: smi,
+          ruleId: rule.id,
+          ruleName: rule.name,
+          category: rule.category,
+          strategyTag: rule.strategyTag,
+          strategyGroup: inferStrategyGroup(rule),
+          sourceEngine: rule.sourceEngine,
+          mmpEvidence: rule.mmpEvidence,
+          rationale: rule.rationale,
+        });
+      }
+    }
+  } else {
+    // 2. Full-molecule (or visual Scaffold Lock) optimization
+    const activeRules = WEB_TRANSFORM_RULES.filter(
+      (r) => (includeMmp || r.sourceEngine !== 'MMP-Empirical') && catSet.has(r.category)
+    );
+    const fallbackRules = WEB_TRANSFORM_RULES.filter(
+      (r) => (includeMmp || r.sourceEngine !== 'MMP-Empirical') && !catSet.has(r.category)
+    );
 
-          const deltaMpo = Math.round((rep.mpoScore - parent.mpoScore) * 10) / 10;
-          const deltaMetrics: Record<string, number> = {
-            MPO: deltaMpo,
-            cLogP: Math.round((rep.physchem.clogp - parent.physchem.clogp) * 100) / 100,
-            LogS: Math.round((rep.endpoints.solubility_logs.value - parent.endpoints.solubility_logs.value) * 100) / 100,
-            CYP3A4: Math.round((rep.endpoints.cyp3a4_inh.value - parent.endpoints.cyp3a4_inh.value) * 1000) / 1000,
-            CYP2D6: Math.round((rep.endpoints.cyp2d6_inh.value - parent.endpoints.cyp2d6_inh.value) * 1000) / 1000,
-            hERG: Math.round((rep.endpoints.herg.value - parent.endpoints.herg.value) * 1000) / 1000,
-            SA: Math.round((rep.physchem.saScore - parent.physchem.saScore) * 100) / 100,
-          };
-
-          const improvedTags: string[] = [];
-          const tradeoffTags: string[] = [];
-          if (deltaMetrics.LogS >= 0.3) improvedTags.push(`용해도 ↑ (${deltaMetrics.LogS >= 0 ? '+' : ''}${deltaMetrics.LogS.toFixed(2)})`);
-          else if (deltaMetrics.LogS <= -0.35) tradeoffTags.push(`용해도 ↓ (${deltaMetrics.LogS.toFixed(2)})`);
-          if (deltaMetrics.cLogP <= -0.35 && parent.physchem.clogp > 2.8) improvedTags.push(`cLogP ↓ (${deltaMetrics.cLogP.toFixed(2)})`);
-          if (deltaMetrics.hERG <= -0.05) improvedTags.push(`hERG ↓ (${deltaMetrics.hERG.toFixed(2)})`);
-          else if (deltaMetrics.hERG >= 0.08) tradeoffTags.push(`hERG ↑ (+${deltaMetrics.hERG.toFixed(2)})`);
-          if (deltaMetrics.CYP2D6 <= -0.06) improvedTags.push(`CYP2D6 ↓ (${deltaMetrics.CYP2D6.toFixed(2)})`);
-          if (deltaMetrics.CYP3A4 <= -0.05) improvedTags.push(`CYP3A4 ↓ (${deltaMetrics.CYP3A4.toFixed(2)})`);
-
-          const pAlerts = parent.physchem.alerts.filter((a) => a.catalog === 'PAINS' || a.catalog === 'BRENK').length;
-          const cAlerts = rep.physchem.alerts.filter((a) => a.catalog === 'PAINS' || a.catalog === 'BRENK').length;
-          if (cAlerts < pAlerts) improvedTags.push('구조경고 해소');
-
-          candidates.push({
-            rank: 0,
-            name: rule.name,
-            smiles: rep.smiles,
+    const runRules = (rules: GraphRule[]) => {
+      for (const rule of rules) {
+        const prods = applyRule(parentMol, rule, lockedAtomSet, new Set(), lockedQuery, parentLockCount);
+        for (const smi of prods) {
+          scoreAndPush({
+            smiles: smi,
             ruleId: rule.id,
             ruleName: rule.name,
             category: rule.category,
             strategyTag: rule.strategyTag,
-            rationale: rule.rationale,
+            strategyGroup: inferStrategyGroup(rule),
             sourceEngine: rule.sourceEngine,
             mmpEvidence: rule.mmpEvidence,
-            report: rep,
-            deltaMpo,
-            deltaMetrics,
-            improvedTags,
-            tradeoffTags,
-            similarityToParent: computeSimilarity(parent.smiles, rep.smiles),
+            rationale: rule.rationale,
           });
-        } catch {
-          continue;
+        }
+      }
+    };
+
+    runRules(activeRules);
+    if (allCandidates.length < 8) {
+      runRules(fallbackRules);
+    }
+
+    // For PROTAC / flexible bRo5 molecules in full-molecule mode, also auto-propose linker rigidifications!
+    if (bro5 && (catSet.has('flexibility') || options.tpp === 'protac')) {
+      const autoLinkerAtoms = findBestLinkerRegion(parentMol);
+      if (autoLinkerAtoms.length >= 2) {
+        const linkerTopo = analyzeRegionTopology(parentMol, autoLinkerAtoms);
+        if (linkerTopo.kind === 'linker_bridge') {
+          const linkerRaw = generateRegionCandidates(parentMol, parentCanon, linkerTopo);
+          for (const raw of linkerRaw) {
+            scoreAndPush(raw);
+          }
         }
       }
     }
-  };
-
-  runRuleList(activeRules);
-  if (candidates.length < 6) {
-    runRuleList(fallbackRules);
   }
 
-  candidates.sort((a, b) => {
+  allCandidates.sort((a, b) => {
     if (b.report.mpoScore !== a.report.mpoScore) return b.report.mpoScore - a.report.mpoScore;
     return a.report.physchem.saScore - b.report.physchem.saScore;
   });
 
-  const topK = options.topK ?? 12;
-  const sliced = candidates.slice(0, topK).map((c, idx) => ({ ...c, rank: idx + 1 }));
+  const defaultSort: CandidateSortMode =
+    options.sortMode ?? (selectionMode === 'modify' && regionTopology.kind !== 'none' ? 'diverse' : 'mpo');
+  const topK = options.topK ?? (selectionMode === 'modify' && regionTopology.kind !== 'none' ? 18 : 14);
+  const sliced = rankAndFilterCandidates(allCandidates, 'all', defaultSort, topK);
 
   return {
     parent,
     candidates: sliced,
-    totalGenerated: candidates.length,
+    allCandidates,
+    totalGenerated: allCandidates.length,
     targetCategories: chosenCats,
     lockedSmarts: options.lockedSmarts,
+    selectionMode,
+    regionTopology,
     elapsedMs: Math.round(performance.now() - t0),
   };
 }
 
 export function exportCandidatesToCsv(opt: OptimizationResult): string {
-  const header = 'Rank,Engine,Rule,Strategy,SMILES,MPO,Delta_MPO,cLogP,LogS,hERG,CYP3A4,CYP2D6,SA_Score,Similarity';
+  const header =
+    'Rank,Engine,StrategyGroup,Rule,Strategy,SMILES,MPO,Delta_MPO,MW,cLogP,LogS,TPSA,HBD,RotB,AbbVie_MPS,hERG,CYP3A4,CYP2D6,SA_Score,Similarity';
   const rows = opt.candidates.map((c) =>
     [
       c.rank,
       c.sourceEngine,
+      c.strategyGroup,
       `"${c.ruleName.replace(/"/g, '""')}"`,
       `"${c.strategyTag}"`,
       `"${c.smiles}"`,
       c.report.mpoScore.toFixed(1),
       c.deltaMpo.toFixed(1),
+      c.report.physchem.mw.toFixed(1),
       c.report.physchem.clogp.toFixed(2),
       c.report.endpoints.solubility_logs.value.toFixed(2),
+      c.report.physchem.tpsa.toFixed(1),
+      c.report.physchem.hbd,
+      c.report.physchem.rotatableBonds,
+      c.report.physchem.abbvieMps.toFixed(1),
       c.report.endpoints.herg.value.toFixed(3),
       c.report.endpoints.cyp3a4_inh.value.toFixed(3),
       c.report.endpoints.cyp2d6_inh.value.toFixed(3),
@@ -714,6 +983,10 @@ export function exportCandidatesToSdf(opt: OptimizationResult): string {
         `> <MW>\n${e.report.physchem.mw.toFixed(2)}\n`,
         `> <cLogP>\n${e.report.physchem.clogp.toFixed(2)}\n`,
         `> <LogS>\n${e.report.endpoints.solubility_logs.value.toFixed(2)}\n`,
+        `> <TPSA>\n${e.report.physchem.tpsa.toFixed(1)}\n`,
+        `> <HBD>\n${e.report.physchem.hbd}\n`,
+        `> <RotB>\n${e.report.physchem.rotatableBonds}\n`,
+        `> <AbbVie_MPS>\n${e.report.physchem.abbvieMps.toFixed(1)}\n`,
         `> <hERG_prob>\n${e.report.endpoints.herg.value.toFixed(3)}\n`,
         `> <SA_Score>\n${e.report.physchem.saScore.toFixed(2)}\n`,
         `> <Strategy>\n${e.strategy}\n`,

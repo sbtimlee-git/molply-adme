@@ -61,9 +61,12 @@ EXAMPLE_MOLECULES: Dict[str, Tuple[str, str]] = {
 }
 
 TPP_LABELS: Dict[TargetProfilePreset, str] = {
-    TargetProfilePreset.ORAL: "경구용 저분자 (Oral Small Molecule)",
+    TargetProfilePreset.ORAL: "경구용 저분자 (Oral Small Molecule · Ro5)",
     TargetProfilePreset.CNS: "중추신경계 약물 (CNS / BBB 투과)",
     TargetProfilePreset.HIGH_SOLUBILITY: "고용해도 / 주사제 (High Solubility)",
+    TargetProfilePreset.PROTAC: "PROTAC / 이기능성 분해제 (bRo5 · MPS)",
+    TargetProfilePreset.CYCLIC_PEPTIDE: "고리형 펩타이드 (Cyclic Peptide · N-Me)",
+    TargetProfilePreset.MACROCYCLE: "매크로사이클 / 중분자 (Doak bRo5)",
 }
 
 BOTTLENECK_LABELS: Dict[str, str] = {
@@ -74,6 +77,8 @@ BOTTLENECK_LABELS: Dict[str, str] = {
     "permeability": "막 투과도 / HBD 개선",
     "bbb": "BBB 뇌 투과도 개선",
     "alerts": "구조 경고(PAINS/독성기) 제거",
+    "flexibility": "유연성 / 링커 강직화 (RotB · MPS ↓)",
+    "hbd_masking": "HBD 마스킹 / N-메틸화 (투과도 ↑)",
 }
 
 

@@ -12,6 +12,17 @@ class TargetProfilePreset(str, Enum):
     ORAL = "oral"
     CNS = "cns"
     HIGH_SOLUBILITY = "high_solubility"
+    PROTAC = "protac"
+    CYCLIC_PEPTIDE = "cyclic_peptide"
+    MACROCYCLE = "macrocycle"
+
+    @property
+    def is_bro5(self) -> bool:
+        return self in (
+            TargetProfilePreset.PROTAC,
+            TargetProfilePreset.CYCLIC_PEPTIDE,
+            TargetProfilePreset.MACROCYCLE,
+        )
 
 
 class MicrostateInfo(BaseModel):
@@ -57,6 +68,15 @@ class PhysChemProperties(BaseModel):
     cns_mpo_score: float
     gsk_4_400_pass: bool
     pfizer_3_75_pass: bool
+    # Medium-sized / bRo5 descriptors
+    largest_ring_size: int = 0
+    is_macrocycle: bool = False
+    amide_bond_count: int = 0
+    n_methyl_amide_count: int = 0
+    exposed_amide_nh: int = 0
+    abbvie_mps: float = 0.0
+    protac_mpo_score: float = 0.0
+    cyclic_peptide_score: float = 0.0
     microstates: List[MicrostateInfo] = Field(default_factory=list)
     alerts: List[StructuralAlert] = Field(default_factory=list)
 

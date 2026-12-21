@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import { predictADME, renderDiffSvg, renderLiabilitySvg } from './predictor';
-import { exportCandidatesToCsv, exportCandidatesToSdf, optimizeMoleculeWeb } from './transforms';
+import { extractMolecule2DGeometry } from './regionEngine';
+import {
+  exportCandidatesToCsv,
+  exportCandidatesToSdf,
+  optimizeMoleculeWeb,
+  rankAndFilterCandidates,
+} from './transforms';
 
 describe('MolPly-ADME Client-Side Web Engine', () => {
   it('predicts ADME, pH 7.4 charge, OSIRIS toxicity, and bottlenecks for Imatinib-like Lead', () => {
@@ -39,6 +45,7 @@ describe('MolPly-ADME Client-Side Web Engine', () => {
     const csv = exportCandidatesToCsv(opt);
     const sdf = exportCandidatesToSdf(opt);
     expect(csv).toContain('MPO,Delta_MPO');
+    expect(csv).toContain('AbbVie_MPS');
     expect(sdf).toContain('M  END');
     expect(sdf).toContain('$$$$');
   });
@@ -55,5 +62,122 @@ describe('MolPly-ADME Client-Side Web Engine', () => {
     });
     const ids = new Set(opt.candidates.map((c) => c.ruleId));
     expect(ids.has('mmp_piperazine_to_morpholine') || ids.has('mmp_piperazine_to_thiomorpholine_dioxide')).toBe(true);
+  });
+
+  it('generates diverse site-targeted examples when a single atom position or terminal region is selected', () => {
+    const smi = 'CC(C)(C)c1ccc(NC(=O)c2ccc(Cl)cc2)cc1';
+    const geo = extractMolecule2DGeometry(smi);
+    expect(geo.atoms.length).toBeGreaterThan(15);
+
+    // 1. Single aromatic C-H position selection -> N-scan + diverse exit-vector R-groups
+    const aromCH = geo.atoms.find((a) => a.isAromatic && a.symbol === 'C' && a.implicitH > 0)!;
+    expect(aromCH).toBeDefined();
+    const singleOpt = optimizeMoleculeWeb({
+      parentSmiles: smi,
+      tpp: 'oral',
+      ph: 7.4,
+      selectedAtomIndices: [aromCH.idx],
+      selectionMode: 'modify',
+      sortMode: 'diverse',
+      topK: 18,
+    });
+    expect(singleOpt.regionTopology.kind).toBe('single_atom');
+    expect(singleOpt.totalGenerated).toBeGreaterThanOrEqual(12);
+    const singleGroups = new Set(singleOpt.candidates.map((c) => c.strategyGroup));
+    expect(singleGroups.size).toBeGreaterThanOrEqual(4);
+
+    // 2. Terminal substituent region selection (t-Bu) -> 20+ diverse bioisostere replacements
+    const tbuReg = geo.autoRegions.find((r) => r.label.includes('tert-부틸'));
+    expect(tbuReg).toBeDefined();
+    const regOpt = optimizeMoleculeWeb({
+      parentSmiles: smi,
+      tpp: 'oral',
+      ph: 7.4,
+      selectedAtomIndices: tbuReg!.atoms,
+      selectionMode: 'modify',
+      sortMode: 'diverse',
+      topK: 18,
+    });
+    expect(regOpt.regionTopology.kind).toBe('terminal_group');
+    expect(regOpt.totalGenerated).toBeGreaterThanOrEqual(20);
+    const regGroups = new Set(regOpt.candidates.map((c) => c.strategyGroup));
+    expect(regGroups.size).toBeGreaterThanOrEqual(5);
+
+    // Instant strategy filtering
+    const polarOnly = rankAndFilterCandidates(regOpt.allCandidates, 'polar', 'mpo', 10);
+    expect(polarOnly.length).toBeGreaterThan(0);
+    expect(polarOnly.every((c) => c.strategyGroup === 'polar')).toBe(true);
+  });
+
+  it('evaluates PROTAC bRo5 criteria (AbbVie MPS, RotB, PROTAC MPO) and rigidifies a selected PEG3 linker', () => {
+    const protacSmi = 'O=C1CCC(N2C(=O)c3ccc(NCCOCCOCCOCCNC(=O)c4ccc(Oc5ccc(C#N)c(Cl)c5)cc4)cc3C2=O)C(=O)N1';
+    const rep = predictADME(protacSmi, 'PROTAC-PEG3', 'protac', 7.4, { skipOsirisTox: true });
+
+    expect(rep.physchem.mw).toBeGreaterThan(650);
+    expect(rep.physchem.modalityRuleName).toBe('PROTAC Oral (bRo5)');
+    expect(rep.physchem.rotatableBonds).toBeGreaterThan(14);
+    expect(rep.physchem.abbvieMps).toBeGreaterThan(14);
+    expect(rep.issues.some((i) => i.bottleneckKey === 'flexibility')).toBe(true);
+
+    // Auto-detect linker region and generate rigidified 2-point PROTAC linkers!
+    const geo = extractMolecule2DGeometry(protacSmi);
+    const linker = geo.autoRegions.find((r) => r.kind === 'linker');
+    expect(linker).toBeDefined();
+    expect(linker!.atoms.length).toBeGreaterThanOrEqual(8);
+
+    const opt = optimizeMoleculeWeb({
+      parentSmiles: protacSmi,
+      parentName: 'PROTAC-PEG3',
+      tpp: 'protac',
+      ph: 7.4,
+      selectedAtomIndices: linker!.atoms,
+      selectionMode: 'modify',
+      sortMode: 'rigid',
+      topK: 18,
+    });
+    expect(opt.regionTopology.kind).toBe('linker_bridge');
+    expect(opt.totalGenerated).toBeGreaterThanOrEqual(15);
+    expect(opt.candidates.some((c) => c.sourceEngine === 'Linker-Hop')).toBe(true);
+    // Rigidified PROTAC linkers must slash RotB and AbbVie MPS dramatically!
+    expect(opt.candidates[0].deltaMetrics.RotB).toBeLessThanOrEqual(-6);
+    expect(opt.candidates[0].deltaMetrics.MPS).toBeLessThanOrEqual(-6);
+  });
+
+  it('evaluates Cyclic Peptide macrocycle topology (18-ring), exposed amide NHs, and HBD masking modifications', () => {
+    const cycPep =
+      'CC(C)C[C@@H]1NC(=O)[C@H](C)NC(=O)[C@H](Cc2ccccc2)N(C)C(=O)[C@@H]2CCCN2C(=O)[C@H](C(C)C)NC(=O)[C@H](Cc2ccc(O)cc2)NC1=O';
+    const rep = predictADME(cycPep, 'CyclicHexapeptide', 'cyclic_peptide', 7.4, { skipOsirisTox: true });
+
+    expect(rep.physchem.isMacrocycle).toBe(true);
+    expect(rep.physchem.largestRingSize).toBe(18);
+    expect(rep.physchem.amideBondCount).toBe(6);
+    expect(rep.physchem.exposedAmideNH).toBeGreaterThanOrEqual(3);
+    expect(rep.physchem.modalityRuleName).toBe('Cyclic Peptide (bRo5)');
+    expect(rep.issues.some((i) => i.bottleneckKey === 'hbd_masking')).toBe(true);
+
+    // Full-molecule optimization proposes amide N-methylation / depsipeptide / OH masking reducing HBD!
+    const opt = optimizeMoleculeWeb({
+      parentSmiles: cycPep,
+      parentName: 'CyclicHexapeptide',
+      tpp: 'cyclic_peptide',
+      ph: 7.4,
+      topK: 12,
+    });
+    expect(opt.totalGenerated).toBeGreaterThanOrEqual(3);
+    expect(opt.allCandidates.some((c) => c.deltaMetrics.HBD <= -1)).toBe(true);
+
+    // Selecting an exposed amide N atom generates targeted N-Me / depsipeptide / N-alkyl examples!
+    const hbdIssue = rep.issues.find((i) => i.bottleneckKey === 'hbd_masking')!;
+    expect(hbdIssue.atomIndices.length).toBeGreaterThan(0);
+    const siteOpt = optimizeMoleculeWeb({
+      parentSmiles: cycPep,
+      tpp: 'cyclic_peptide',
+      ph: 7.4,
+      selectedAtomIndices: [hbdIssue.atomIndices[0]],
+      selectionMode: 'modify',
+      topK: 12,
+    });
+    expect(siteOpt.totalGenerated).toBeGreaterThanOrEqual(8);
+    expect(siteOpt.allCandidates.some((c) => c.ruleId === 'site_nh_me')).toBe(true);
   });
 });

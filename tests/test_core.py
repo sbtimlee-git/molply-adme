@@ -144,3 +144,24 @@ def test_integrations_status():
     ds = get_dockstudio_status()
     assert "available" in ds
     assert "install_cmd" in ds
+
+
+def test_bro5_protac_and_cyclic_peptide_evaluation():
+    pred = ADMEPredictor(backend="rdkit_empirical")
+
+    protac_smi = "O=C1CCC(N2C(=O)c3ccc(NCCOCCOCCOCCNC(=O)c4ccc(Oc5ccc(C#N)c(Cl)c5)cc4)cc3C2=O)C(=O)N1"
+    rep_p = pred.predict_single(protac_smi, tpp=TargetProfilePreset.PROTAC)
+    assert rep_p.physchem.mw > 650
+    assert rep_p.physchem.abbvie_mps > 14.0
+    assert any(i.bottleneck_key == "flexibility" for i in rep_p.issues)
+
+    cyc_pep = (
+        "CC(C)C[C@@H]1NC(=O)[C@H](C)NC(=O)[C@H](Cc2ccccc2)N(C)C(=O)"
+        "[C@@H]2CCCN2C(=O)[C@H](C(C)C)NC(=O)[C@H](Cc2ccc(O)cc2)NC1=O"
+    )
+    rep_cp = pred.predict_single(cyc_pep, tpp=TargetProfilePreset.CYCLIC_PEPTIDE)
+    assert rep_cp.physchem.is_macrocycle is True
+    assert rep_cp.physchem.largest_ring_size == 18
+    assert rep_cp.physchem.amide_bond_count == 6
+    assert rep_cp.physchem.exposed_amide_nh >= 3
+    assert any(i.bottleneck_key == "hbd_masking" for i in rep_cp.issues)

@@ -329,6 +329,52 @@ def compute_physchem(smiles: str, ph: float = 7.4) -> PhysChemProperties:
 
     alerts, _ = detect_liability_atoms(mol, clogp=clogp, net_charge=net_q)
 
+    # Medium-sized / bRo5 descriptors (PROTAC, Cyclic Peptide, Macrocycle)
+    ri = mol.GetRingInfo()
+    atom_rings = ri.AtomRings()
+    largest_ring_size = max((len(r) for r in atom_rings), default=0)
+    is_macrocycle = largest_ring_size >= 12
+    amide_patt = Chem.MolFromSmarts("[CX3](=O)[NX3;H0,H1,H2]")
+    amide_matches = mol.GetSubstructMatches(amide_patt) if amide_patt is not None else ()
+    seen_amides = set()
+    exposed_amide_nh = 0
+    n_methyl_amide_count = 0
+    for m in amide_matches:
+        c_idx, _o_idx, n_idx = m[0], m[1], m[2]
+        if (c_idx, n_idx) in seen_amides:
+            continue
+        seen_amides.add((c_idx, n_idx))
+        n_atom = mol.GetAtomWithIdx(n_idx)
+        if n_atom.GetTotalNumHs() == 0:
+            n_methyl_amide_count += 1
+        else:
+            exposed_amide_nh += 1
+    amide_bond_count = len(seen_amides)
+
+    abbvie_mps = round(abs(logd_est - 3.0) + arom_rings + rotb, 2)
+    d_clogp_p = 1.0 if 2.0 <= clogp <= 5.0 else (max(0.0, (clogp - 0.5) / 1.5) if clogp < 2.0 else max(0.0, (7.0 - clogp) / 2.0))
+    protac_mpo = round(
+        _desirability_descending(mw, 850.0, 1150.0)
+        + d_clogp_p
+        + _desirability_descending(float(hbd), 3.0, 6.0)
+        + _desirability_descending(tpsa, 180.0, 240.0)
+        + _desirability_descending(float(rotb), 12.0, 22.0)
+        + _desirability_descending(abbvie_mps, 12.0, 22.0),
+        2,
+    )
+    nme_ratio = (n_methyl_amide_count / amide_bond_count) if amide_bond_count > 0 else 0.0
+    d_clogp_cp = 1.0 if 1.0 <= clogp <= 5.0 else (max(0.0, (clogp + 0.5) / 1.5) if clogp < 1.0 else max(0.0, (7.0 - clogp) / 2.0))
+    d_nme = min(1.0, max(0.0, (nme_ratio - 0.1) / 0.4))
+    cyclic_pep_score = round(
+        (1.0 if is_macrocycle else 0.25)
+        + _desirability_descending(mw, 950.0, 1350.0)
+        + d_clogp_cp
+        + _desirability_descending(float(exposed_amide_nh), 2.0, 6.0)
+        + d_nme
+        + _desirability_descending(tpsa, 210.0, 300.0),
+        2,
+    )
+
     return PhysChemProperties(
         input_smiles=smiles.strip(),
         canonical_smiles=canonical,
@@ -357,6 +403,14 @@ def compute_physchem(smiles: str, ph: float = 7.4) -> PhysChemProperties:
         cns_mpo_score=cns_mpo,
         gsk_4_400_pass=gsk_pass,
         pfizer_3_75_pass=pfizer_pass,
+        largest_ring_size=largest_ring_size,
+        is_macrocycle=is_macrocycle,
+        amide_bond_count=amide_bond_count,
+        n_methyl_amide_count=n_methyl_amide_count,
+        exposed_amide_nh=exposed_amide_nh,
+        abbvie_mps=abbvie_mps,
+        protac_mpo_score=protac_mpo,
+        cyclic_peptide_score=cyclic_pep_score,
         microstates=microstates,
         alerts=alerts,
     )

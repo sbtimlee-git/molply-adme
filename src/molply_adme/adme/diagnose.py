@@ -23,7 +23,14 @@ def diagnose_adme(
     lmap = liability_map or {}
 
     # 1. Lipophilicity (cLogP / LogD)
-    clogp_limit = 3.5 if tpp == TargetProfilePreset.CNS else (3.0 if tpp == TargetProfilePreset.HIGH_SOLUBILITY else 4.2)
+    clogp_limit = (
+        3.5 if tpp == TargetProfilePreset.CNS
+        else 3.0 if tpp == TargetProfilePreset.HIGH_SOLUBILITY
+        else 5.5 if tpp == TargetProfilePreset.PROTAC
+        else 6.0 if tpp == TargetProfilePreset.CYCLIC_PEPTIDE
+        else 6.5 if tpp == TargetProfilePreset.MACROCYCLE
+        else 4.2
+    )
     if physchem.clogp > clogp_limit:
         sev = "fail" if physchem.clogp > clogp_limit + 0.8 else "warn"
         issues.append(
@@ -38,7 +45,7 @@ def diagnose_adme(
 
     # 2. Aqueous Solubility (LogS)
     logs_ep = endpoints.get("solubility_logs")
-    logs_limit = -3.0 if tpp == TargetProfilePreset.HIGH_SOLUBILITY else -4.0
+    logs_limit = -3.0 if tpp == TargetProfilePreset.HIGH_SOLUBILITY else (-5.0 if tpp.is_bro5 else -4.0)
     if logs_ep and logs_ep.value < logs_limit:
         sev = "fail" if logs_ep.value < logs_limit - 1.2 else "warn"
         issues.append(
@@ -51,11 +58,59 @@ def diagnose_adme(
             )
         )
 
+    # 2b. bRo5 Flexibility / Linker Rigidification & HBD Masking
+    if tpp == TargetProfilePreset.PROTAC and (physchem.rotatable_bonds > 13 or physchem.abbvie_mps > 14.0):
+        issues.append(
+            DiagnosticIssue(
+                bottleneck_key="flexibility",
+                severity="fail" if (physchem.rotatable_bonds > 16 or physchem.abbvie_mps > 18.0) else "warn",
+                title=f"PROTAC 링커 과유연성 (RotB = {physchem.rotatable_bonds}, AbbVie MPS = {physchem.abbvie_mps:.1f})",
+                detail="경구 PROTAC 권장 기준(RotB ≤ 14, AbbVie MPS ≤ 14)을 초과하여 세포·경구 투과도가 저하될 수 있습니다.",
+                recommendation="유연한 PEG/알킬 링커를 피페라진·피페리딘·스피로·알카인 강직 링커로 치환하세요.",
+            )
+        )
+    elif tpp == TargetProfilePreset.CYCLIC_PEPTIDE and not physchem.is_macrocycle:
+        issues.append(
+            DiagnosticIssue(
+                bottleneck_key="flexibility",
+                severity="fail",
+                title=f"비고리형 구조 (매크로사이클 미탐지, 최대 고리 {physchem.largest_ring_size}원)",
+                detail="고리형 펩타이드 기준(≥12원 매크로사이클)에 미달합니다.",
+                recommendation="말단 간 고리화(Macrocyclization)를 검토하세요.",
+            )
+        )
+
+    if tpp == TargetProfilePreset.CYCLIC_PEPTIDE and (physchem.exposed_amide_nh >= 3 or physchem.hbd > 5):
+        issues.append(
+            DiagnosticIssue(
+                bottleneck_key="hbd_masking",
+                severity="fail" if (physchem.exposed_amide_nh >= 4 or physchem.hbd > 6) else "warn",
+                title=f"노출 아마이드 NH / HBD 과다 (노출 NH = {physchem.exposed_amide_nh}개, HBD = {physchem.hbd})",
+                detail="용매에 노출된 아마이드 NH 탈수화 에너지가 고리형 펩타이드 수동 막 투과도를 저해합니다.",
+                recommendation="아마이드 N-메틸화(NH→N-Me) 또는 뎁시펩타이드 치환으로 HBD를 차폐하세요.",
+            )
+        )
+    elif tpp == TargetProfilePreset.PROTAC and physchem.hbd > 4:
+        issues.append(
+            DiagnosticIssue(
+                bottleneck_key="hbd_masking",
+                severity="fail" if physchem.hbd > 5 else "warn",
+                title=f"PROTAC HBD 과다 (HBD = {physchem.hbd}, 권장 ≤ 4~5)",
+                detail="경구 PROTAC에서 과도한 HBD는 P-gp 배출과 장 투과도 급감을 유발합니다.",
+                recommendation="링커 부착부 NH→N-Me 또는 아마이드 N-메틸화로 HBD를 절감하세요.",
+            )
+        )
+
     # 3. Membrane Permeability / TPSA / HBD
     caco2_ep = endpoints.get("caco2")
-    tpsa_limit = 90.0 if tpp == TargetProfilePreset.CNS else 130.0
-    if physchem.tpsa > tpsa_limit or (caco2_ep and caco2_ep.value < -5.3):
-        sev = "fail" if (physchem.tpsa > tpsa_limit + 20 or (caco2_ep and caco2_ep.value < -5.7)) else "warn"
+    tpsa_limit = (
+        90.0 if tpp == TargetProfilePreset.CNS
+        else 200.0 if tpp in (TargetProfilePreset.PROTAC, TargetProfilePreset.MACROCYCLE)
+        else 250.0 if tpp == TargetProfilePreset.CYCLIC_PEPTIDE
+        else 130.0
+    )
+    if physchem.tpsa > tpsa_limit or (caco2_ep and caco2_ep.value < (-5.8 if tpp.is_bro5 else -5.3)):
+        sev = "fail" if (physchem.tpsa > tpsa_limit + 20 or (caco2_ep and caco2_ep.value < (-6.2 if tpp.is_bro5 else -5.7))) else "warn"
         issues.append(
             DiagnosticIssue(
                 bottleneck_key="permeability",

@@ -106,17 +106,31 @@ def compute_mpo_score(
     alert_pen = max(0.0, 1.0 - 0.45 * n_pains - 0.15 * n_brenk)
     tox_score = 100.0 * (0.40 * d_herg + 0.25 * d_ames + 0.20 * d_dili + 0.15 * alert_pen)
 
-    # 5. PhysChem / Drug-likeness axis
-    clogp_hi = 3.2 if tpp == TargetProfilePreset.CNS else (2.8 if tpp == TargetProfilePreset.HIGH_SOLUBILITY else 3.8)
-    d_clogp = _trapezoid(physchem.clogp, -1.5, 0.5, clogp_hi, clogp_hi + 2.0)
-    mw_good = 380.0 if tpp == TargetProfilePreset.CNS else 460.0
-    d_mw = _ramp_down(physchem.mw, mw_good, 620.0)
-    d_qed = _ramp_up(physchem.qed, 0.25, 0.80)
-    d_fsp3 = _ramp_up(physchem.fsp3, 0.10, 0.45)
-    physchem_score = 100.0 * (0.35 * d_clogp + 0.20 * d_mw + 0.30 * d_qed + 0.15 * d_fsp3)
-
-    # 6. Synthetic Accessibility axis
-    sa_axis = 100.0 * _ramp_down(physchem.sa_score, 2.2, 6.2)
+    # 5. PhysChem / Drug-likeness axis (modality-calibrated)
+    if tpp == TargetProfilePreset.PROTAC:
+        physchem_score = 100.0 * (physchem.protac_mpo_score / 6.0)
+        sa_axis = 100.0 * _ramp_down(physchem.sa_score, 3.8, 8.2)
+    elif tpp == TargetProfilePreset.CYCLIC_PEPTIDE:
+        physchem_score = 100.0 * (physchem.cyclic_peptide_score / 6.0)
+        sa_axis = 100.0 * _ramp_down(physchem.sa_score, 4.2, 8.8)
+    elif tpp == TargetProfilePreset.MACROCYCLE:
+        physchem_score = 100.0 * (
+            0.22 * _ramp_down(physchem.mw, 800.0, 1150.0)
+            + 0.22 * _trapezoid(physchem.clogp, -1.5, 0.5, 5.5, 7.5)
+            + 0.20 * _ramp_down(physchem.tpsa, 180.0, 250.0)
+            + 0.18 * _ramp_down(physchem.abbvie_mps, 12.0, 22.0)
+            + 0.18 * (1.0 if physchem.is_macrocycle else 0.35)
+        )
+        sa_axis = 100.0 * _ramp_down(physchem.sa_score, 3.6, 8.2)
+    else:
+        clogp_hi = 3.2 if tpp == TargetProfilePreset.CNS else (2.8 if tpp == TargetProfilePreset.HIGH_SOLUBILITY else 3.8)
+        d_clogp = _trapezoid(physchem.clogp, -1.5, 0.5, clogp_hi, clogp_hi + 2.0)
+        mw_good = 380.0 if tpp == TargetProfilePreset.CNS else 460.0
+        d_mw = _ramp_down(physchem.mw, mw_good, 620.0)
+        d_qed = _ramp_up(physchem.qed, 0.25, 0.80)
+        d_fsp3 = _ramp_up(physchem.fsp3, 0.10, 0.45)
+        physchem_score = 100.0 * (0.35 * d_clogp + 0.20 * d_mw + 0.30 * d_qed + 0.15 * d_fsp3)
+        sa_axis = 100.0 * _ramp_down(physchem.sa_score, 2.2, 6.2)
 
     axis_scores = {
         "흡수성 (Absorption)": round(abs_score, 1),
@@ -132,6 +146,12 @@ def compute_mpo_score(
         weights = (0.18, 0.26, 0.18, 0.20, 0.12, 0.06)
     elif tpp == TargetProfilePreset.HIGH_SOLUBILITY:
         weights = (0.30, 0.10, 0.18, 0.20, 0.14, 0.08)
+    elif tpp == TargetProfilePreset.PROTAC:
+        weights = (0.26, 0.08, 0.18, 0.18, 0.24, 0.06)
+    elif tpp == TargetProfilePreset.CYCLIC_PEPTIDE:
+        weights = (0.28, 0.08, 0.16, 0.16, 0.26, 0.06)
+    elif tpp == TargetProfilePreset.MACROCYCLE:
+        weights = (0.26, 0.09, 0.18, 0.18, 0.23, 0.06)
     else:  # ORAL
         weights = (0.24, 0.10, 0.22, 0.24, 0.13, 0.07)
 

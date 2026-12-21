@@ -6,6 +6,7 @@ import {
   PhysChemProperties,
   StructuralAlert,
   TargetProfilePreset,
+  isBro5Preset,
 } from './types';
 
 let resourcesRegistered = false;
@@ -114,10 +115,12 @@ export function standardizeMolecule(smiles: string): { mol: OCL.Molecule; canoni
   if (frags.length > 1) {
     best = frags.reduce((a, b) => (b.getAllAtoms() > a.getAllAtoms() ? b : a), frags[0]);
   }
-  best.ensureHelperArrays(OCL.Molecule.cHelperRings);
-  const canonicalSmiles = best.toIsomericSmiles();
-  const canonMol = OCL.Molecule.fromSmiles(canonicalSmiles);
+  // Use OpenChemLib's strictly canonical IDCode to guarantee 100% idempotent atom numbering
+  // across predictADME, MoleculeRegionSelector, liability highlights, and region modifications!
+  const idCode = best.getIDCode();
+  const canonMol = OCL.Molecule.fromIDCode(idCode);
   canonMol.ensureHelperArrays(OCL.Molecule.cHelperRings);
+  const canonicalSmiles = canonMol.toIsomericSmiles();
   return { mol: canonMol, canonicalSmiles };
 }
 
@@ -289,6 +292,129 @@ function riskLevelToStr(risk: number): 'none' | 'low' | 'high' {
 const osirisToxCache = new Map<string, PhysChemProperties['osirisTox']>();
 const druglikenessCache = new Map<string, number>();
 
+/**
+ * Find the largest fundamental cycle size via BFS shortest cycle containing each bond.
+ * OpenChemLib's cHelperRings only enumerates small rings (<=7), so this accurately detects
+ * 12+ membered macrocycles and cyclic peptide backbones.
+ */
+export function findLargestFundamentalRing(mol: OCL.Molecule): {
+  largestRingSize: number;
+  macrocycleAtoms: number[];
+} {
+  const n = mol.getAllAtoms();
+  const m = mol.getAllBonds();
+  if (n < 3 || m < 3) return { largestRingSize: 0, macrocycleAtoms: [] };
+
+  const adj: Array<Array<{ to: number; b: number }>> = Array.from({ length: n }, () => []);
+  for (let b = 0; b < m; b++) {
+    const u = mol.getBondAtom(0, b);
+    const v = mol.getBondAtom(1, b);
+    adj[u].push({ to: v, b });
+    adj[v].push({ to: u, b });
+  }
+
+  let maxCycle = 0;
+  let bestAtoms: number[] = [];
+
+  for (let b = 0; b < m; b++) {
+    const start = mol.getBondAtom(0, b);
+    const target = mol.getBondAtom(1, b);
+    // Quick skip for degree-1 pendant bonds
+    if (adj[start].length < 2 || adj[target].length < 2) continue;
+
+    const dist = new Int32Array(n).fill(-1);
+    const parent = new Int32Array(n).fill(-1);
+    const q: number[] = [start];
+    dist[start] = 0;
+    let head = 0;
+    let found = false;
+
+    while (head < q.length) {
+      const u = q[head++];
+      if (u === target) {
+        found = true;
+        break;
+      }
+      for (const e of adj[u]) {
+        if (e.b === b) continue;
+        if (dist[e.to] === -1) {
+          dist[e.to] = dist[u] + 1;
+          parent[e.to] = u;
+          q.push(e.to);
+        }
+      }
+    }
+
+    if (found) {
+      const cycleLen = dist[target] + 1;
+      if (cycleLen > maxCycle) {
+        maxCycle = cycleLen;
+        if (cycleLen >= 12) {
+          const path: number[] = [];
+          let cur = target;
+          while (cur !== -1) {
+            path.push(cur);
+            cur = parent[cur];
+          }
+          bestAtoms = path;
+        }
+      }
+    }
+  }
+
+  return { largestRingSize: maxCycle, macrocycleAtoms: bestAtoms };
+}
+
+function analyzeAmideBonds(mol: OCL.Molecule): {
+  amideBondCount: number;
+  nMethylAmideCount: number;
+  exposedAmideNH: number;
+  exposedAmideNAtoms: number[];
+} {
+  const n = mol.getAllAtoms();
+  const seenAmideBonds = new Set<string>();
+  const exposedN = new Set<number>();
+  let tertiaryCount = 0;
+
+  for (let c = 0; c < n; c++) {
+    if (mol.getAtomicNo(c) !== 6) continue;
+    let hasCarbonylO = false;
+    const degC = mol.getConnAtoms(c);
+    for (let k = 0; k < degC; k++) {
+      const nb = mol.getConnAtom(c, k);
+      const bnd = mol.getConnBond(c, k);
+      if (mol.getAtomicNo(nb) === 8 && mol.getBondOrder(bnd) === 2) {
+        hasCarbonylO = true;
+        break;
+      }
+    }
+    if (!hasCarbonylO) continue;
+
+    for (let k = 0; k < degC; k++) {
+      const nb = mol.getConnAtom(c, k);
+      const bnd = mol.getConnBond(c, k);
+      if (mol.getAtomicNo(nb) === 7 && mol.getBondOrder(bnd) === 1 && !mol.isAromaticAtom(nb)) {
+        const key = `${c}-${nb}`;
+        if (seenAmideBonds.has(key)) continue;
+        seenAmideBonds.add(key);
+        const impH = mol.getImplicitHydrogens(nb);
+        if (impH === 0) {
+          tertiaryCount++;
+        } else {
+          exposedN.add(nb);
+        }
+      }
+    }
+  }
+
+  return {
+    amideBondCount: seenAmideBonds.size,
+    nMethylAmideCount: tertiaryCount,
+    exposedAmideNH: exposedN.size,
+    exposedAmideNAtoms: Array.from(exposedN).sort((a, b) => a - b),
+  };
+}
+
 export function predictADME(
   smiles: string,
   name = 'Molecule',
@@ -320,6 +446,10 @@ export function predictADME(
     if (ringSet.isAromatic(r)) aromaticRings++;
   }
 
+  const { largestRingSize } = findLargestFundamentalRing(mol);
+  const isMacrocycle = largestRingSize >= 12;
+  const { amideBondCount, nMethylAmideCount, exposedAmideNH, exposedAmideNAtoms } = analyzeAmideBonds(mol);
+
   let sp3C = 0;
   let totalC = 0;
   let aromAtoms = 0;
@@ -337,6 +467,9 @@ export function predictADME(
 
   const { netCharge, hasBasicAmine, basicAmineAtoms } = estimatePhysiologicalCharge(mol, ph);
   const logd74 = netCharge === 0 ? clogp : round(clogp - (Math.abs(netCharge) === 1 ? 1.35 : 2.3), 2);
+
+  // AbbVie Multi-Parametric Score (MPS) for bRo5 / PROTAC oral absorption (DeGoey et al., JMC 2018)
+  const abbvieMps = round(Math.abs(logd74 - 3.0) + aromaticRings + rotb, 2);
 
   // Delaney ESOL + OSIRIS consensus aqueous solubility
   const ap = heavy > 0 ? aromAtoms / heavy : 0;
@@ -460,6 +593,98 @@ export function predictADME(
     2
   );
 
+  // PROTAC Oral MPO (0-6, Edmondson / Hornberger / AbbVie MPS criteria)
+  const protacMpoScore = round(
+    rampDown(mw, 850, 1150) +
+      trapezoid(clogp, 0.5, 2.0, 5.0, 7.0) +
+      rampDown(hbd, 3, 6) +
+      rampDown(tpsa, 180, 240) +
+      rampDown(rotb, 12, 22) +
+      rampDown(abbvieMps, 12, 22),
+    2
+  );
+
+  // Cyclic Peptide Permeability Score (0-6, Naylor / Lokey / Whitty criteria)
+  const nMeRatio = amideBondCount > 0 ? nMethylAmideCount / amideBondCount : 0;
+  const cyclicPeptideScore = round(
+    (isMacrocycle ? 1.0 : 0.25) +
+      rampDown(mw, 950, 1350) +
+      trapezoid(clogp, -0.5, 1.0, 5.0, 7.0) +
+      rampDown(exposedAmideNH, 2, 6) +
+      rampUp(nMeRatio, 0.1, 0.5) +
+      rampDown(tpsa, 210, 300),
+    2
+  );
+
+  let chameleonicityNote = '일반 저분자 영역 (Ro5 적용 대상)';
+  if (isMacrocycle && amideBondCount >= 3) {
+    if (exposedAmideNH <= 2 || nMeRatio >= 0.45) {
+      chameleonicityNote = `${largestRingSize}원 매크로사이클 + 높은 N-Me 차폐(${Math.round(nMeRatio * 100)}%) → 분자내 수소결합(IMHB) 기반 카멜레온 투과 유리`;
+    } else {
+      chameleonicityNote = `${largestRingSize}원 매크로사이클이나 노출 아마이드 NH(${exposedAmideNH}개)가 많음 → N-메틸화·IMHB 차폐 권장`;
+    }
+  } else if (isMacrocycle) {
+    chameleonicityNote = `${largestRingSize}원 매크로사이클 (고리 고정으로 자유도 감소 · bRo5 수동 투과 유리)`;
+  } else if (mw > 500) {
+    chameleonicityNote =
+      rotb <= 14 && hbd <= 4
+        ? `강직 bRo5 구조 (RotB ${rotb}, HBD ${hbd}, MPS ${abbvieMps}) → 경구 흡수 잠재력 양호`
+        : `유연 bRo5/PROTAC 구조 (RotB ${rotb}, MPS ${abbvieMps}) → 링커 강직화·HBD 절감 시 세포/경구 투과도 개선`;
+  }
+
+  // Modality-specific Drug-Likeness Rule Card
+  let modalityRuleName = 'Lipinski Ro5';
+  let modalityRuleDetails: Record<string, boolean> = lipinskiDetails;
+  let modalityAllowedViolations = 1;
+
+  if (tpp === 'protac') {
+    modalityRuleName = 'PROTAC Oral (bRo5)';
+    modalityRuleDetails = {
+      'MW ≤ 1000 Da': mw <= 1000,
+      'cLogP 1.0–5.5': clogp >= 1.0 && clogp <= 5.5,
+      'HBD ≤ 5': hbd <= 5,
+      'TPSA ≤ 200 Å²': tpsa <= 200,
+      'RotB ≤ 14': rotb <= 14,
+      'AbbVie MPS ≤ 14': abbvieMps <= 14,
+    };
+    modalityAllowedViolations = 1;
+  } else if (tpp === 'cyclic_peptide') {
+    modalityRuleName = 'Cyclic Peptide (bRo5)';
+    modalityRuleDetails = {
+      '매크로사이클 (≥12원)': isMacrocycle,
+      'MW ≤ 1200 Da': mw <= 1200,
+      'cLogP 0.5–6.0': clogp >= 0.5 && clogp <= 6.0,
+      '노출 아마이드 NH ≤ 3': exposedAmideNH <= 3,
+      'HBD ≤ 5': hbd <= 5,
+      'TPSA ≤ 250 Å²': tpsa <= 250,
+    };
+    modalityAllowedViolations = 1;
+  } else if (tpp === 'macrocycle') {
+    modalityRuleName = 'Macrocycle (Doak bRo5)';
+    modalityRuleDetails = {
+      'MW ≤ 1000 Da': mw <= 1000,
+      'cLogP -2.0–7.5': clogp >= -2.0 && clogp <= 7.5,
+      'HBD ≤ 6': hbd <= 6,
+      'TPSA ≤ 200 Å²': tpsa <= 200,
+      'RotB ≤ 18': rotb <= 18,
+      'AbbVie MPS ≤ 15': abbvieMps <= 15,
+    };
+    modalityAllowedViolations = 1;
+  }
+
+  const modalityRuleViolations = Object.values(modalityRuleDetails).filter((v) => !v).length;
+  const modalityRulePass = modalityRuleViolations <= modalityAllowedViolations;
+
+  // Auto-detect suggested medium-sized modality if user is on a small-molecule preset
+  let suggestedPreset: TargetProfilePreset | undefined;
+  if (isMacrocycle && amideBondCount >= 3) {
+    suggestedPreset = 'cyclic_peptide';
+  } else if (isMacrocycle && mw >= 450) {
+    suggestedPreset = 'macrocycle';
+  } else if (mw > 520) {
+    suggestedPreset = 'protac';
+  }
+
   const physchem: PhysChemProperties = {
     inputSmiles: smiles.trim(),
     canonicalSmiles,
@@ -490,20 +715,76 @@ export function predictADME(
     cnsMpoScore,
     gsk4400Pass,
     pfizer375Pass,
+    largestRingSize,
+    isMacrocycle,
+    amideBondCount,
+    nMethylAmideCount,
+    exposedAmideNH,
+    abbvieMps,
+    protacMpoScore,
+    cyclicPeptideScore,
+    chameleonicityNote,
+    modalityRuleName,
+    modalityRulePass,
+    modalityRuleViolations,
+    modalityRuleDetails,
+    suggestedPreset,
     osirisTox,
     alerts,
   };
 
-  // ADME(+Tox) Endpoints
-  const caco2 = round(Math.max(-7.0, Math.min(-4.1, -4.55 - 0.011 * Math.max(0, tpsa - 30) - 0.14 * hbd - 0.08 * Math.abs(logd74 - 2.0) - 0.25 * Math.abs(netCharge))), 2);
-  const hia = round(sigmoid(3.2 - 0.025 * Math.max(0, tpsa - 95) - 0.45 * Math.max(0, clogp - 5.2) - 0.35 * Math.max(0, hbd - 4)), 3);
-  const bioav = round(sigmoid(2.0 - 0.018 * Math.max(0, tpsa - 110) - 0.3 * Math.max(0, rotb - 8) - 0.5 * Math.max(0, -consensusLogS - 4.5) - 0.4 * Math.max(0, clogp - 4.5)), 3);
-  const pgp = round(sigmoid(-2.2 + 0.35 * (noCount - 5) + 0.008 * (mw - 380) + 0.35 * hbd), 3);
+  // ADME(+Tox) Endpoints — calibrated with bRo5 chameleonicity & linker flexibility physics when applicable
+  const bro5Mode = isBro5Preset(tpp);
+  const chameleonCredit = isMacrocycle ? 0.35 + 0.3 * nMeRatio : 0;
+  const tpsaBaseCaco2 = tpp === 'cyclic_peptide' ? 85 : bro5Mode ? 65 : 30;
+  const tpsaSlopeCaco2 = tpp === 'cyclic_peptide' ? 0.006 : bro5Mode ? 0.0075 : 0.011;
+  const caco2 = round(
+    Math.max(
+      -7.0,
+      Math.min(
+        -4.1,
+        -4.55 +
+          chameleonCredit -
+          tpsaSlopeCaco2 * Math.max(0, tpsa - tpsaBaseCaco2) -
+          (bro5Mode ? 0.18 : 0.14) * hbd -
+          0.03 * Math.max(0, rotb - (bro5Mode ? 12 : 10)) -
+          0.08 * Math.abs(logd74 - (bro5Mode ? 3.0 : 2.0)) -
+          0.25 * Math.abs(netCharge)
+      )
+    ),
+    2
+  );
+  const hia = round(
+    sigmoid(
+      3.2 +
+        (isMacrocycle ? 0.5 : 0) -
+        (bro5Mode ? 0.015 : 0.025) * Math.max(0, tpsa - (bro5Mode ? 155 : 95)) -
+        0.45 * Math.max(0, clogp - (bro5Mode ? 6.0 : 5.2)) -
+        0.35 * Math.max(0, hbd - (bro5Mode ? 5 : 4))
+    ),
+    3
+  );
+  const bioav = round(
+    sigmoid(
+      2.0 +
+        (isMacrocycle ? 0.35 : 0) -
+        (bro5Mode ? 0.012 : 0.018) * Math.max(0, tpsa - (bro5Mode ? 165 : 110)) -
+        (bro5Mode ? 0.16 : 0.3) * Math.max(0, rotb - (bro5Mode ? 12 : 8)) -
+        0.42 * Math.max(0, -consensusLogS - (bro5Mode ? 5.2 : 4.5)) -
+        0.38 * Math.max(0, clogp - (bro5Mode ? 5.5 : 4.5)) -
+        (bro5Mode ? 0.28 * Math.max(0, hbd - 4) : 0)
+    ),
+    3
+  );
+  const pgp = round(
+    sigmoid(-2.2 + 0.28 * (noCount - (bro5Mode ? 8 : 5)) + 0.005 * (mw - (bro5Mode ? 620 : 380)) + 0.35 * hbd - (isMacrocycle ? 0.35 * nMeRatio : 0)),
+    3
+  );
   const bbb = round(sigmoid(2.6 - 0.055 * Math.max(0, tpsa - 60) - 0.55 * Math.max(0, hbd - 1) - 0.007 * Math.max(0, mw - 380) - 0.7 * Math.max(0, -logd74) - 0.4 * pgp), 3);
   const ppb = round(100 * sigmoid(0.2 + 0.85 * (clogp - 1.5) + 0.35 * aromaticRings + (netCharge < 0 ? 0.9 : 0)), 1);
 
   const nSoft = alerts.filter((a) => a.catalog === 'METABOLIC_SOFT_SPOT').length;
-  const cyp3a4 = round(sigmoid(-2.4 + 0.55 * (clogp - 2.2) + 0.004 * (mw - 320) + 0.3 * aromaticRings), 3);
+  const cyp3a4 = round(sigmoid(-2.4 + 0.55 * (clogp - 2.2) + 0.003 * Math.max(0, mw - 320) + 0.28 * aromaticRings), 3);
   const cyp2d6 = round(sigmoid(-2.5 + 0.5 * (clogp - 2.0) + (hasBasicAmine ? 1.55 : 0) + 0.2 * aromaticRings), 3);
   const cyp2c9 = round(sigmoid(-2.4 + 0.5 * (clogp - 2.2) + (netCharge < 0 ? 0.9 : 0) + 0.25 * aromaticRings), 3);
 
@@ -512,50 +793,53 @@ export function predictADME(
 
   const herg = round(sigmoid(-3.0 + 0.72 * (clogp - 2.3) + (hasBasicAmine ? 1.85 : 0) - 0.015 * Math.max(0, tpsa - 50) + 0.32 * Math.max(0, aromaticRings - 1)), 3);
   const osirisMutBoost = osirisTox.mutagenic === 'high' ? 2.2 : osirisTox.mutagenic === 'low' ? 1.0 : 0;
-  const hasAnilineOrNitro = alerts.some(
-    (a) => a.name.includes('Aniline') || a.name.includes('Nitro')
-  );
+  const hasAnilineOrNitro = alerts.some((a) => a.name.includes('Aniline') || a.name.includes('Nitro'));
   const hasPains = alerts.some((a) => a.catalog === 'PAINS');
   const hasBrenk = alerts.some((a) => a.catalog === 'BRENK');
   const ames = round(
     sigmoid(-2.6 + (hasAnilineOrNitro ? 2.1 : 0) + osirisMutBoost + (hasPains ? 1.0 : 0) + (hasBrenk ? 0.6 : 0)),
     3
   );
-  const dili = round(sigmoid(-1.8 + 0.4 * Math.max(0, clogp - 2.5) + 0.003 * Math.max(0, mw - 350) + (hasBrenk ? 0.9 : 0) + (osirisTox.tumorigenic === 'high' ? 0.8 : 0)), 3);
+  const dili = round(sigmoid(-1.8 + 0.4 * Math.max(0, clogp - 2.5) + 0.0025 * Math.max(0, mw - 350) + (hasBrenk ? 0.9 : 0) + (osirisTox.tumorigenic === 'high' ? 0.8 : 0)), 3);
 
-  const src = 'OCL-OSIRIS + QSAR';
+  const src = bro5Mode ? 'OCL-OSIRIS + bRo5 QSAR' : 'OCL-OSIRIS + QSAR';
+  const logsIdealPass = tpp === 'high_solubility' ? -3.0 : bro5Mode ? -4.8 : -4.0;
+  const logsIdealWarn = tpp === 'high_solubility' ? -4.5 : bro5Mode ? -6.2 : -5.5;
+  const caco2Pass = bro5Mode ? -5.5 : -5.15;
+  const caco2Warn = bro5Mode ? -6.0 : -5.6;
+
   const endpoints: Record<string, ADMEEndpointResult> = {
     solubility_logs: {
       key: 'solubility_logs', category: 'Absorption', label: '수용해도 (LogS, OSIRIS+ESOL)', value: consensusLogS, unit: 'log mol/L',
-      isProbability: false, direction: 'higher_better', status: statusHigherBetter(consensusLogS, -4.0, -5.5), idealRange: '> -4.0', source: src,
+      isProbability: false, direction: 'higher_better', status: statusHigherBetter(consensusLogS, logsIdealPass, logsIdealWarn), idealRange: `> ${logsIdealPass.toFixed(1)}`, source: src,
     },
     caco2: {
-      key: 'caco2', category: 'Absorption', label: 'Caco-2 막 투과도 (log Papp)', value: caco2, unit: 'log cm/s',
-      isProbability: false, direction: 'higher_better', status: statusHigherBetter(caco2, -5.15, -5.6), idealRange: '> -5.15', source: src,
+      key: 'caco2', category: 'Absorption', label: bro5Mode ? '수동 막 투과도 (bRo5 Caco-2 추정)' : 'Caco-2 막 투과도 (log Papp)', value: caco2, unit: 'log cm/s',
+      isProbability: false, direction: 'higher_better', status: statusHigherBetter(caco2, caco2Pass, caco2Warn), idealRange: `> ${caco2Pass.toFixed(2)}`, source: src,
     },
     hia: {
       key: 'hia', category: 'Absorption', label: '장 흡수 확률 (HIA)', value: hia, unit: 'prob',
-      isProbability: true, direction: 'higher_better', status: statusHigherBetter(hia, 0.7, 0.45), idealRange: '≥ 0.70', source: src,
+      isProbability: true, direction: 'higher_better', status: statusHigherBetter(hia, bro5Mode ? 0.55 : 0.7, bro5Mode ? 0.35 : 0.45), idealRange: bro5Mode ? '≥ 0.55' : '≥ 0.70', source: src,
     },
     bioavailability: {
       key: 'bioavailability', category: 'Absorption', label: '경구 생체이용률 (F20%)', value: bioav, unit: 'prob',
-      isProbability: true, direction: 'higher_better', status: statusHigherBetter(bioav, 0.6, 0.4), idealRange: '≥ 0.60', source: src,
+      isProbability: true, direction: 'higher_better', status: statusHigherBetter(bioav, bro5Mode ? 0.45 : 0.6, bro5Mode ? 0.28 : 0.4), idealRange: bro5Mode ? '≥ 0.45 (bRo5)' : '≥ 0.60', source: src,
     },
     pgp_substrate: {
       key: 'pgp_substrate', category: 'Absorption', label: 'P-gp 배출 기질 위험', value: pgp, unit: 'prob',
-      isProbability: true, direction: 'lower_better', status: statusLowerBetter(pgp, 0.4, 0.65), idealRange: '≤ 0.40', source: src,
+      isProbability: true, direction: 'lower_better', status: statusLowerBetter(pgp, bro5Mode ? 0.55 : 0.4, bro5Mode ? 0.78 : 0.65), idealRange: bro5Mode ? '≤ 0.55' : '≤ 0.40', source: src,
     },
     bbb: {
       key: 'bbb', category: 'Distribution', label: '뇌혈관장벽 투과도 (BBB)', value: bbb, unit: 'prob',
-      isProbability: true, direction: 'higher_better', status: statusHigherBetter(bbb, 0.6, 0.35), idealRange: 'CNS: ≥ 0.60', source: src,
+      isProbability: true, direction: 'higher_better', status: bro5Mode ? 'pass' : statusHigherBetter(bbb, 0.6, 0.35), idealRange: tpp === 'cns' ? 'CNS: ≥ 0.60' : '참고용', source: src,
     },
     ppb: {
       key: 'ppb', category: 'Distribution', label: '혈장단백결합률 (PPB)', value: ppb, unit: '%',
-      isProbability: false, direction: 'lower_better', status: statusLowerBetter(ppb, 85, 95), idealRange: '< 90%', source: src,
+      isProbability: false, direction: 'lower_better', status: statusLowerBetter(ppb, bro5Mode ? 94 : 85, bro5Mode ? 98.5 : 95), idealRange: bro5Mode ? '< 95%' : '< 90%', source: src,
     },
     cyp3a4_inh: {
       key: 'cyp3a4_inh', category: 'Metabolism', label: 'CYP3A4 저해 위험', value: cyp3a4, unit: 'prob',
-      isProbability: true, direction: 'lower_better', status: statusLowerBetter(cyp3a4, 0.35, 0.6), idealRange: '≤ 0.35', source: src,
+      isProbability: true, direction: 'lower_better', status: statusLowerBetter(cyp3a4, bro5Mode ? 0.45 : 0.35, bro5Mode ? 0.7 : 0.6), idealRange: bro5Mode ? '≤ 0.45' : '≤ 0.35', source: src,
     },
     cyp2d6_inh: {
       key: 'cyp2d6_inh', category: 'Metabolism', label: 'CYP2D6 저해 위험', value: cyp2d6, unit: 'prob',
@@ -567,7 +851,7 @@ export function predictADME(
     },
     clearance_hep: {
       key: 'clearance_hep', category: 'Excretion', label: '간세포 청소율 추정 (CL_hep)', value: clHep, unit: 'mL/min/kg',
-      isProbability: false, direction: 'lower_better', status: statusLowerBetter(clHep, 30, 60), idealRange: '≤ 30', source: src,
+      isProbability: false, direction: 'lower_better', status: statusLowerBetter(clHep, bro5Mode ? 40 : 30, bro5Mode ? 70 : 60), idealRange: bro5Mode ? '≤ 40' : '≤ 30', source: src,
     },
     half_life: {
       key: 'half_life', category: 'Excretion', label: '반감기 추정 (t1/2)', value: halfLife, unit: 'hr',
@@ -583,45 +867,122 @@ export function predictADME(
     },
     dili: {
       key: 'dili', category: 'Toxicity', label: 'DILI 간독성 위험', value: dili, unit: 'prob',
-      isProbability: true, direction: 'lower_better', status: statusLowerBetter(dili, 0.35, 0.6), idealRange: '≤ 0.35', source: src,
+      isProbability: true, direction: 'lower_better', status: statusLowerBetter(dili, bro5Mode ? 0.45 : 0.35, bro5Mode ? 0.7 : 0.6), idealRange: bro5Mode ? '≤ 0.45' : '≤ 0.35', source: src,
     },
   };
 
-  // Bottleneck Diagnostics
+  // Bottleneck Diagnostics (Modality-Aware!)
   const issues: DiagnosticIssue[] = [];
-  const clogpLim = tpp === 'cns' ? 3.5 : tpp === 'high_solubility' ? 3.0 : 4.2;
+  const clogpLim =
+    tpp === 'cns'
+      ? 3.5
+      : tpp === 'high_solubility'
+      ? 3.0
+      : tpp === 'protac'
+      ? 5.5
+      : tpp === 'cyclic_peptide'
+      ? 6.0
+      : tpp === 'macrocycle'
+      ? 6.5
+      : 4.2;
+
   if (clogp > clogpLim) {
     issues.push({
       bottleneckKey: 'lipophilicity',
-      severity: clogp > clogpLim + 0.8 ? 'fail' : 'warn',
-      title: `지용성 과다 (cLogP = ${clogp.toFixed(2)})`,
-      detail: `목표 프로파일(${tpp}) 권장 기준(≤ ${clogpLim})을 초과해 난용성·CYP 저해·비특이 결합 위험이 큽니다.`,
-      recommendation: '페닐→피리딘/피리미딘 질소 치환, Cl→SO2Me/CN 또는 t-Bu→옥세탄 치환을 권장합니다.',
+      severity: clogp > clogpLim + 0.9 ? 'fail' : 'warn',
+      title: `지용성 과다 (cLogP = ${clogp.toFixed(2)}, 기준 ≤ ${clogpLim})`,
+      detail: `선택한 모달리티(${modalityRuleName}) 권장 지용성 상한을 초과해 난용성·CYP3A4 저해·비특이 결합 위험이 큽니다.`,
+      recommendation: '페닐→피리딘/피리다진 N-스캔, Cl→SO2Me/CN 또는 링커/측쇄에 모르폴린·옥세탄·피페라진 극성기 도입을 권장합니다.',
       atomIndices: [],
     });
   }
 
-  const logsLim = tpp === 'high_solubility' ? -3.0 : -4.0;
+  const logsLim = tpp === 'high_solubility' ? -3.0 : bro5Mode ? -5.0 : -4.0;
   if (consensusLogS < logsLim) {
     issues.push({
       bottleneckKey: 'solubility',
       severity: consensusLogS < logsLim - 1.2 ? 'fail' : 'warn',
-      title: `수용해도 부족 (LogS = ${consensusLogS.toFixed(2)})`,
+      title: `수용해도 부족 (LogS = ${consensusLogS.toFixed(2)}, 기준 ≥ ${logsLim})`,
       detail: `예측 수용해도가 기준(${logsLim}) 미만이며 방향족 고리(${aromaticRings}개)·낮은 Fsp3(${fsp3})가 용해도를 저하시킵니다.`,
-      recommendation: '메틸설폰(-SO2Me), 옥세탄, 모르폴린, 피리다진 등 가용화 바이오아이소스터를 도입하세요.',
+      recommendation: '메틸설폰(-SO2Me), 옥세탄, 모르폴린, 피페라진/스피로 등 3D 가용화 바이오아이소스터를 도입하세요.',
       atomIndices: [],
     });
   }
 
-  const tpsaLim = tpp === 'cns' ? 90 : 130;
-  if (tpsa > tpsaLim || caco2 < -5.3) {
+  // bRo5-specific Flexibility / Linker Rigidification bottleneck
+  if (tpp === 'protac' && (rotb > 13 || abbvieMps > 14)) {
+    issues.push({
+      bottleneckKey: 'flexibility',
+      severity: rotb > 16 || abbvieMps > 18 ? 'fail' : 'warn',
+      title: `PROTAC 링커 과유연성 (RotB = ${rotb}, AbbVie MPS = ${abbvieMps})`,
+      detail: `경구 PROTAC 권장 기준(RotB ≤ 14, AbbVie MPS ≤ 14)을 초과합니다. 유연한 PEG/알킬 사슬은 엔트로피 손실로 세포·경구 투과도를 급격히 떨어뜨립니다.`,
+      recommendation: '유연한 PEG/알킬 링커 영역을 선택해 피페라진·피페리딘·2,6-디아자스피로[3.3]헵탄·알카인(-C≡C-) 강직 링커로 치환하세요.',
+      atomIndices: [],
+    });
+  } else if (tpp === 'macrocycle' && (rotb > 16 || abbvieMps > 15)) {
+    issues.push({
+      bottleneckKey: 'flexibility',
+      severity: rotb > 20 || abbvieMps > 19 ? 'fail' : 'warn',
+      title: `bRo5 중분자 유연성 과다 (RotB = ${rotb}, AbbVie MPS = ${abbvieMps})`,
+      detail: `Doak bRo5 기준(RotB ≤ 18, AbbVie MPS ≤ 15)을 초과해 막 투과도·경구 생체이용률 저하 위험이 높습니다.`,
+      recommendation: '측쇄/링커를 고리화·강직화하거나 방향족 고리 수·회전 결합 수를 줄이세요.',
+      atomIndices: [],
+    });
+  } else if (tpp === 'cyclic_peptide' && !isMacrocycle) {
+    issues.push({
+      bottleneckKey: 'flexibility',
+      severity: 'fail',
+      title: `비고리형 구조 (매크로사이클 고리 미탐지, 최대 고리 ${largestRingSize}원)`,
+      detail: '고리형 펩타이드 기준(≥12원 매크로사이클)을 충족하지 않아 수동 막 투과도와 단백질 분해효소 안정성이 매우 낮습니다.',
+      recommendation: '말단 간 헤드-투-테일(Head-to-Tail) 또는 측쇄 고리화(Macrocyclization)를 검토하세요.',
+      atomIndices: [],
+    });
+  }
+
+  // bRo5-specific HBD Masking / Amide N-Methylation bottleneck
+  if (tpp === 'cyclic_peptide' && (exposedAmideNH >= 3 || hbd > 5)) {
+    issues.push({
+      bottleneckKey: 'hbd_masking',
+      severity: exposedAmideNH >= 4 || hbd > 6 ? 'fail' : 'warn',
+      title: `노출 아마이드 NH / HBD 과다 (노출 NH = ${exposedAmideNH}개, HBD = ${hbd}, N-Me 비율 ${Math.round(nMeRatio * 100)}%)`,
+      detail: '고리형 펩타이드의 수동 세포 투과를 가로막는 가장 큰 원인은 용매에 노출된 아마이드 NH 탈수화 에너지입니다.',
+      recommendation: '노출 아마이드 NH를 N-메틸화(NH→N-Me)하거나 뎁시펩타이드(에스터) 치환, 페놀/세린 OH→OMe 마스킹을 적용하세요.',
+      atomIndices: exposedAmideNAtoms,
+    });
+  } else if (tpp === 'protac' && hbd > 4) {
+    issues.push({
+      bottleneckKey: 'hbd_masking',
+      severity: hbd > 5 ? 'fail' : 'warn',
+      title: `PROTAC HBD 과다 (HBD = ${hbd}, 경구 권장 ≤ 4~5)`,
+      detail: '경구 PROTAC에서 HBD > 4~5는 P-gp 배출과 장 투과도 급감의 핵심 원인입니다.',
+      recommendation: '링커 부착부 NH → N-Me / 피페라진 3차 아민 / 에테르(-O-) 전환 또는 아마이드 N-메틸화로 HBD를 1~2개 줄이세요.',
+      atomIndices: exposedAmideNAtoms,
+    });
+  }
+
+  const tpsaLim =
+    tpp === 'cns'
+      ? 90
+      : tpp === 'protac'
+      ? 200
+      : tpp === 'cyclic_peptide'
+      ? 250
+      : tpp === 'macrocycle'
+      ? 200
+      : 130;
+
+  if (tpsa > tpsaLim || caco2 < (bro5Mode ? -5.8 : -5.3)) {
     issues.push({
       bottleneckKey: 'permeability',
-      severity: tpsa > tpsaLim + 20 || caco2 < -5.7 ? 'fail' : 'warn',
-      title: `막 투과도 저하 위험 (TPSA = ${tpsa.toFixed(1)} Å², HBD = ${hbd})`,
-      detail: '높은 극성 표면적(TPSA) 또는 과도한 HBD로 수동 막 투과도가 감소할 수 있습니다.',
-      recommendation: '카복실산→테트라졸/아마이드 치환, OH→OMe/F 또는 NH→N-Me 마스킹을 권장합니다.',
-      atomIndices: [],
+      severity: tpsa > tpsaLim + 25 || caco2 < (bro5Mode ? -6.2 : -5.7) ? 'fail' : 'warn',
+      title: `막 투과도 저하 위험 (TPSA = ${tpsa.toFixed(1)} Å², 기준 ≤ ${tpsaLim}, HBD = ${hbd})`,
+      detail: bro5Mode
+        ? `${modalityRuleName} 권장 TPSA(${tpsaLim} Å²) 초과 또는 과다한 HBD로 수동 막 투과도가 제한됩니다.`
+        : '높은 극성 표면적(TPSA) 또는 과도한 HBD로 수동 막 투과도가 감소할 수 있습니다.',
+      recommendation: bro5Mode
+        ? '아마이드 N-메틸화(NH→N-Me), 불필요한 카보닐/에테르 산소 축소, OH→OMe/F 마스킹을 권장합니다.'
+        : '카복실산→테트라졸/아마이드 치환, OH→OMe/F 또는 NH→N-Me 마스킹을 권장합니다.',
+      atomIndices: exposedAmideNAtoms,
     });
   }
 
@@ -636,10 +997,10 @@ export function predictADME(
     });
   }
 
-  if (cyp3a4 >= 0.45 || cyp2d6 >= 0.45 || clHep >= 40 || softSpotAtoms.size >= 2) {
+  if (cyp3a4 >= (bro5Mode ? 0.55 : 0.45) || cyp2d6 >= 0.45 || clHep >= (bro5Mode ? 50 : 40) || softSpotAtoms.size >= 2) {
     issues.push({
       bottleneckKey: 'metabolism',
-      severity: Math.max(cyp3a4, cyp2d6) >= 0.65 || clHep >= 65 ? 'fail' : 'warn',
+      severity: Math.max(cyp3a4, cyp2d6) >= (bro5Mode ? 0.72 : 0.65) || clHep >= 65 ? 'fail' : 'warn',
       title: `대사 불안정 / CYP 저해 위험 (CYP3A4=${cyp3a4.toFixed(2)}, CYP2D6=${cyp2d6.toFixed(2)})`,
       detail: 'CYP 산화 취약 부위(벤질/O-Me/N-Me/티오펜) 또는 높은 지용성으로 대사 청소율이 높을 수 있습니다.',
       recommendation: '취약 부위 불소화(F/CF3), O-Me→OCHF2/옥세탄옥시, 벤질 CH2→CF2/O 치환을 권장합니다.',
@@ -676,20 +1037,69 @@ export function predictADME(
 
   issues.sort((a, b) => (a.severity === 'fail' ? 0 : 1) - (b.severity === 'fail' ? 0 : 1));
 
-  // Composite MPO (0-100) + 6-Axis Radar
-  const logsGood = tpp === 'high_solubility' ? -2.5 : -3.5;
-  const logsBad = tpp === 'high_solubility' ? -5.5 : -6.5;
-  const absScore = 100 * (0.35 * rampUp(consensusLogS, logsBad, logsGood) + 0.25 * rampUp(caco2, -6.2, -4.9) + 0.15 * rampUp(hia, 0.3, 0.85) + 0.15 * rampUp(bioav, 0.25, 0.75) + 0.1 * rampDown(pgp, 0.3, 0.8));
-  const distScore =
-    tpp === 'cns'
-      ? 100 * (0.5 * rampUp(bbb, 0.25, 0.8) + 0.35 * rampUp(cnsMpoScore, 2.5, 5.0) + 0.15 * rampDown(ppb, 80, 99))
-      : 100 * (0.5 * rampDown(ppb, 80, 99) + 0.5 * trapezoid(logd74, -2.0, 0.0, 3.0, 5.0));
-  const metScore = 100 * (0.35 * rampDown(cyp3a4, 0.25, 0.8) + 0.25 * rampDown(cyp2d6, 0.25, 0.8) + 0.4 * rampDown(clHep, 20, 85));
+  // Composite MPO (0-100) + 6-Axis Radar (Modality-Calibrated!)
+  let absScore: number;
+  let distScore: number;
+  let metScore: number;
+  let toxScore: number;
+  let physchemScore: number;
+  let saAxis: number;
+
   const alertPen = Math.max(0, 1 - 0.4 * (hasPains ? 1 : 0) - 0.15 * (hasBrenk ? 1 : 0));
-  const toxScore = 100 * (0.4 * rampDown(herg, 0.2, 0.75) + 0.25 * rampDown(ames, 0.2, 0.7) + 0.2 * rampDown(dili, 0.25, 0.75) + 0.15 * alertPen);
-  const clogpHi = tpp === 'cns' ? 3.2 : tpp === 'high_solubility' ? 2.8 : 3.8;
-  const physchemScore = 100 * (0.35 * trapezoid(clogp, -1.5, 0.5, clogpHi, clogpHi + 2.0) + 0.2 * rampDown(mw, tpp === 'cns' ? 380 : 460, 620) + 0.3 * rampUp(qed, 0.25, 0.8) + 0.15 * rampUp(fsp3, 0.1, 0.45));
-  const saAxis = 100 * rampDown(saScore, 2.2, 6.2);
+  metScore = 100 * (0.35 * rampDown(cyp3a4, bro5Mode ? 0.35 : 0.25, 0.85) + 0.25 * rampDown(cyp2d6, 0.25, 0.8) + 0.4 * rampDown(clHep, bro5Mode ? 28 : 20, 90));
+  toxScore = 100 * (0.4 * rampDown(herg, 0.2, 0.75) + 0.25 * rampDown(ames, 0.2, 0.7) + 0.2 * rampDown(dili, bro5Mode ? 0.3 : 0.25, 0.8) + 0.15 * alertPen);
+
+  if (tpp === 'protac') {
+    absScore =
+      100 *
+      (0.28 * rampUp(consensusLogS, -7.2, -4.2) +
+        0.25 * rampUp(caco2, -6.4, -5.2) +
+        0.15 * rampUp(bioav, 0.15, 0.65) +
+        0.17 * rampDown(pgp, 0.35, 0.88) +
+        0.15 * rampDown(hbd, 3, 6));
+    distScore = 100 * (0.45 * rampDown(ppb, 88, 99.5) + 0.55 * trapezoid(logd74, 0.0, 2.0, 4.8, 6.8));
+    physchemScore = 100 * (protacMpoScore / 6.0);
+    saAxis = 100 * rampDown(saScore, 3.8, 8.2);
+  } else if (tpp === 'cyclic_peptide') {
+    absScore =
+      100 *
+      (0.22 * rampUp(consensusLogS, -6.5, -3.5) +
+        0.3 * rampUp(caco2, -6.4, -5.1) +
+        0.18 * rampDown(exposedAmideNH, 2, 6) +
+        0.15 * rampDown(pgp, 0.35, 0.88) +
+        0.15 * rampUp(nMeRatio, 0.1, 0.55));
+    distScore = 100 * (0.45 * rampDown(ppb, 85, 99.5) + 0.55 * trapezoid(logd74, -1.0, 1.0, 4.8, 6.8));
+    physchemScore = 100 * (cyclicPeptideScore / 6.0);
+    saAxis = 100 * rampDown(saScore, 4.2, 8.8);
+  } else if (tpp === 'macrocycle') {
+    absScore =
+      100 *
+      (0.28 * rampUp(consensusLogS, -6.8, -4.0) +
+        0.27 * rampUp(caco2, -6.3, -5.1) +
+        0.15 * rampUp(bioav, 0.2, 0.7) +
+        0.15 * rampDown(pgp, 0.35, 0.85) +
+        0.15 * rampDown(hbd, 3, 7));
+    distScore = 100 * (0.45 * rampDown(ppb, 85, 99.5) + 0.55 * trapezoid(logd74, -1.0, 1.0, 4.8, 7.0));
+    physchemScore =
+      100 *
+      (0.22 * rampDown(mw, 800, 1150) +
+        0.22 * trapezoid(clogp, -1.5, 0.5, 5.5, 7.5) +
+        0.2 * rampDown(tpsa, 180, 250) +
+        0.18 * rampDown(abbvieMps, 12, 22) +
+        0.18 * (isMacrocycle ? 1.0 : 0.35));
+    saAxis = 100 * rampDown(saScore, 3.6, 8.2);
+  } else {
+    const logsGood = tpp === 'high_solubility' ? -2.5 : -3.5;
+    const logsBad = tpp === 'high_solubility' ? -5.5 : -6.5;
+    absScore = 100 * (0.35 * rampUp(consensusLogS, logsBad, logsGood) + 0.25 * rampUp(caco2, -6.2, -4.9) + 0.15 * rampUp(hia, 0.3, 0.85) + 0.15 * rampUp(bioav, 0.25, 0.75) + 0.1 * rampDown(pgp, 0.3, 0.8));
+    distScore =
+      tpp === 'cns'
+        ? 100 * (0.5 * rampUp(bbb, 0.25, 0.8) + 0.35 * rampUp(cnsMpoScore, 2.5, 5.0) + 0.15 * rampDown(ppb, 80, 99))
+        : 100 * (0.5 * rampDown(ppb, 80, 99) + 0.5 * trapezoid(logd74, -2.0, 0.0, 3.0, 5.0));
+    const clogpHi = tpp === 'cns' ? 3.2 : tpp === 'high_solubility' ? 2.8 : 3.8;
+    physchemScore = 100 * (0.35 * trapezoid(clogp, -1.5, 0.5, clogpHi, clogpHi + 2.0) + 0.2 * rampDown(mw, tpp === 'cns' ? 380 : 460, 620) + 0.3 * rampUp(qed, 0.25, 0.8) + 0.15 * rampUp(fsp3, 0.1, 0.45));
+    saAxis = 100 * rampDown(saScore, 2.2, 6.2);
+  }
 
   const axisScores: Record<string, number> = {
     '흡수성 (Absorption)': round(absScore, 1),
@@ -705,6 +1115,12 @@ export function predictADME(
       ? [0.18, 0.26, 0.18, 0.2, 0.12, 0.06]
       : tpp === 'high_solubility'
       ? [0.3, 0.1, 0.18, 0.2, 0.14, 0.08]
+      : tpp === 'protac'
+      ? [0.26, 0.08, 0.18, 0.18, 0.24, 0.06]
+      : tpp === 'cyclic_peptide'
+      ? [0.28, 0.08, 0.16, 0.16, 0.26, 0.06]
+      : tpp === 'macrocycle'
+      ? [0.26, 0.09, 0.18, 0.18, 0.23, 0.06]
       : [0.24, 0.1, 0.22, 0.24, 0.13, 0.07];
   const mpoScore = round(Object.values(axisScores).reduce((s, v, i) => s + v * weights[i], 0), 1);
 
@@ -783,7 +1199,7 @@ export function renderMoleculeSvg(
  */
 export function renderLiabilitySvg(report: ADMEReport, width = 420, height = 250): string {
   try {
-    const mol = OCL.Molecule.fromSmiles(report.smiles);
+    const { mol } = standardizeMolecule(report.smiles);
     if (mol.getAllAtoms() === 0) return '';
     mol.inventCoordinates();
     for (const idx of report.liabilityAtoms.metabolic_soft_spot) {

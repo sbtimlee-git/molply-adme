@@ -1,4 +1,14 @@
-export type TargetProfilePreset = 'oral' | 'cns' | 'high_solubility';
+export type TargetProfilePreset =
+  | 'oral'
+  | 'cns'
+  | 'high_solubility'
+  | 'protac'
+  | 'cyclic_peptide'
+  | 'macrocycle';
+
+export function isBro5Preset(tpp: TargetProfilePreset): boolean {
+  return tpp === 'protac' || tpp === 'cyclic_peptide' || tpp === 'macrocycle';
+}
 
 export type BottleneckKey =
   | 'lipophilicity'
@@ -7,7 +17,30 @@ export type BottleneckKey =
   | 'herg'
   | 'permeability'
   | 'bbb'
-  | 'alerts';
+  | 'alerts'
+  | 'flexibility'
+  | 'hbd_masking';
+
+export type RegionSelectionMode = 'modify' | 'lock';
+
+export type ModificationStrategyGroup =
+  | 'all'
+  | 'polar'
+  | 'metabolic'
+  | 'rigid_3d'
+  | 'heteroatom'
+  | 'permeability'
+  | 'simplify';
+
+export type CandidateSortMode = 'diverse' | 'mpo' | 'solubility' | 'permeability' | 'rigid';
+
+export interface RegionTopology {
+  kind: 'none' | 'single_atom' | 'terminal_group' | 'linker_bridge' | 'multi_region';
+  selectedAtoms: number[];
+  anchorAtoms: number[];
+  cutBonds: Array<{ extAtom: number; inAtom: number; bondOrder: number }>;
+  summaryKo: string;
+}
 
 export interface StructuralAlert {
   catalog: 'PAINS' | 'BRENK' | 'METABOLIC_SOFT_SPOT' | 'HERG_RISK' | 'OSIRIS_TOX';
@@ -47,6 +80,21 @@ export interface PhysChemProperties {
   cnsMpoScore: number;
   gsk4400Pass: boolean;
   pfizer375Pass: boolean;
+  // Medium-sized / bRo5 (PROTAC, Cyclic Peptide, Macrocycle) descriptors
+  largestRingSize: number;
+  isMacrocycle: boolean;
+  amideBondCount: number;
+  nMethylAmideCount: number;
+  exposedAmideNH: number;
+  abbvieMps: number;
+  protacMpoScore: number;
+  cyclicPeptideScore: number;
+  chameleonicityNote: string;
+  modalityRuleName: string;
+  modalityRulePass: boolean;
+  modalityRuleViolations: number;
+  modalityRuleDetails: Record<string, boolean>;
+  suggestedPreset?: TargetProfilePreset;
   osirisTox: {
     mutagenic: 'none' | 'low' | 'high';
     tumorigenic: 'none' | 'low' | 'high';
@@ -109,8 +157,9 @@ export interface ModificationCandidate {
   ruleName: string;
   category: BottleneckKey;
   strategyTag: string;
+  strategyGroup: Exclude<ModificationStrategyGroup, 'all'>;
   rationale: string;
-  sourceEngine: 'SMARTS' | 'MMP-Empirical';
+  sourceEngine: 'SMARTS' | 'MMP-Empirical' | 'Site-RGroup' | 'Region-Replace' | 'Linker-Hop';
   mmpEvidence?: MMPEvidence;
   report: ADMEReport;
   deltaMpo: number;
@@ -123,16 +172,31 @@ export interface ModificationCandidate {
 export interface OptimizationResult {
   parent: ADMEReport;
   candidates: ModificationCandidate[];
+  allCandidates: ModificationCandidate[];
   totalGenerated: number;
   targetCategories: BottleneckKey[];
   lockedSmarts?: string;
+  selectionMode: RegionSelectionMode;
+  regionTopology: RegionTopology;
   elapsedMs: number;
 }
 
 export const TPP_LABELS: Record<TargetProfilePreset, string> = {
-  oral: '경구용 저분자 (Oral)',
-  cns: '중추신경계 약물 (CNS / BBB)',
+  oral: '경구 저분자 (Small Molecule Oral · Ro5)',
+  cns: '중추신경계 저분자 (CNS / BBB)',
   high_solubility: '고용해도 / 주사제 (High LogS)',
+  protac: 'PROTAC / 이기능성 분해제 (bRo5 · MPS)',
+  cyclic_peptide: '고리형 펩타이드 (Cyclic Peptide · N-Me)',
+  macrocycle: '매크로사이클 / 중분자 (Doak bRo5)',
+};
+
+export const TPP_SHORT_LABELS: Record<TargetProfilePreset, string> = {
+  oral: '경구 저분자',
+  cns: 'CNS 저분자',
+  high_solubility: '고용해도/IV',
+  protac: 'PROTAC (bRo5)',
+  cyclic_peptide: '고리형 펩타이드',
+  macrocycle: '매크로사이클 (bRo5)',
 };
 
 export const BOTTLENECK_LABELS: Record<BottleneckKey, string> = {
@@ -140,7 +204,19 @@ export const BOTTLENECK_LABELS: Record<BottleneckKey, string> = {
   solubility: '수용해도 개선 (LogS ↑)',
   metabolism: '대사 안정성 / CYP 차단',
   herg: 'hERG 심장독성 완화',
-  permeability: '막 투과도 / HBD 개선',
+  permeability: '막 투과도 / TPSA 개선',
   bbb: 'BBB 뇌 투과도 개선',
   alerts: '구조 경고(PAINS/독성기) 제거',
+  flexibility: '유연성 / 링커 강직화 (RotB · MPS ↓)',
+  hbd_masking: 'HBD 마스킹 / N-메틸화 (투과도 ↑)',
+};
+
+export const STRATEGY_GROUP_LABELS: Record<ModificationStrategyGroup, string> = {
+  all: '전체 (다양성 균형)',
+  polar: '💧 극성 / 수용해도',
+  metabolic: '🛡️ 대사 차단 / 불소화',
+  rigid_3d: '🧬 3D / 스피로 / 강직화',
+  heteroatom: '⚡ 헤테로원자 / N-스캔',
+  permeability: '🎯 투과도 / HBD 마스킹',
+  simplify: '✂️ 경량화 / 단순화',
 };

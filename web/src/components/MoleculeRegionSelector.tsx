@@ -1,0 +1,549 @@
+import React, { useMemo, useRef, useState } from 'react';
+import { Crosshair, Lock, RotateCcw, Sparkles } from 'lucide-react';
+import { Atom2D, extractMolecule2DGeometry } from '../adme/regionEngine';
+import { ADMEReport, RegionSelectionMode, RegionTopology } from '../adme/types';
+
+interface MoleculeRegionSelectorProps {
+  report: ADMEReport;
+  selectedAtoms: number[];
+  selectionMode: RegionSelectionMode;
+  topology: RegionTopology;
+  onChangeSelectedAtoms: (atoms: number[]) => void;
+  onChangeMode: (mode: RegionSelectionMode) => void;
+}
+
+const CPK_COLORS: Record<string, string> = {
+  N: '#2563eb',
+  O: '#dc2626',
+  S: '#b45309',
+  F: '#059669',
+  Cl: '#16a34a',
+  Br: '#991b1b',
+  I: '#7c3aed',
+  P: '#ea580c',
+  B: '#db2777',
+  C: '#0f172a',
+};
+
+function formatAtomDisplay(atom: Atom2D): string | null {
+  // Show heteroatoms, charged carbons, or terminal CH3/CH2 groups for crisp readability
+  if (atom.symbol !== 'C') {
+    const h = atom.implicitH;
+    const hStr = h === 0 ? '' : h === 1 ? 'H' : `H${h}`;
+    const cStr =
+      atom.charge === 0
+        ? ''
+        : atom.charge > 0
+        ? atom.charge === 1
+          ? '+'
+          : `${atom.charge}+`
+        : atom.charge === -1
+        ? '−'
+        : `${Math.abs(atom.charge)}−`;
+    return `${atom.symbol}${hStr}${cStr}`;
+  }
+  if (atom.charge !== 0) {
+    return `C${atom.charge > 0 ? '+' : '−'}`;
+  }
+  if (atom.degree <= 1 && !atom.isAromatic) {
+    return atom.implicitH === 3 ? 'CH₃' : atom.implicitH === 2 ? 'CH₂' : 'CH';
+  }
+  return null;
+}
+
+export const MoleculeRegionSelector: React.FC<MoleculeRegionSelectorProps> = ({
+  report,
+  selectedAtoms,
+  selectionMode,
+  topology,
+  onChangeSelectedAtoms,
+  onChangeMode,
+}) => {
+  const svgRef = useRef<SVGSVGElement | null>(null);
+  const [hoveredAtom, setHoveredAtom] = useState<number | null>(null);
+  const [showLiabilities, setShowLiabilities] = useState<boolean>(true);
+  const [dragBox, setDragBox] = useState<{
+    startX: number;
+    startY: number;
+    curX: number;
+    curY: number;
+    additive: boolean;
+  } | null>(null);
+
+  const geo = useMemo(() => extractMolecule2DGeometry(report.smiles), [report.smiles]);
+
+  const W = 720;
+  const H = 310;
+  const PAD = 38;
+
+  const { scale, tx, ty } = useMemo(() => {
+    const spanX = Math.max(1e-3, geo.maxX - geo.minX);
+    const spanY = Math.max(1e-3, geo.maxY - geo.minY);
+    const sc = Math.min((W - PAD * 2) / spanX, (H - PAD * 2) / spanY, 44);
+    const cx = (geo.minX + geo.maxX) / 2;
+    const cy = (geo.minY + geo.maxY) / 2;
+    return {
+      scale: sc,
+      tx: (x: number) => W / 2 + (x - cx) * sc,
+      ty: (y: number) => H / 2 + (y - cy) * sc,
+    };
+  }, [geo]);
+
+  const selSet = useMemo(() => new Set(selectedAtoms), [selectedAtoms]);
+  const anchorSet = useMemo(() => new Set(topology.anchorAtoms), [topology.anchorAtoms]);
+  const painsSet = useMemo(() => new Set(report.liabilityAtoms.pains_brenk), [report]);
+  const hergSet = useMemo(() => new Set(report.liabilityAtoms.herg_basic_center), [report]);
+  const softSet = useMemo(() => new Set(report.liabilityAtoms.metabolic_soft_spot), [report]);
+
+  const allLiabilityAtoms = useMemo(() => {
+    const s = new Set<number>([
+      ...report.liabilityAtoms.pains_brenk,
+      ...report.liabilityAtoms.herg_basic_center,
+      ...report.liabilityAtoms.metabolic_soft_spot,
+    ]);
+    return Array.from(s).sort((a, b) => a - b);
+  }, [report]);
+
+  const clientToSvg = (clientX: number, clientY: number): { x: number; y: number } => {
+    const svg = svgRef.current;
+    if (!svg) return { x: 0, y: 0 };
+    const rect = svg.getBoundingClientRect();
+    return {
+      x: ((clientX - rect.left) / Math.max(1, rect.width)) * W,
+      y: ((clientY - rect.top) / Math.max(1, rect.height)) * H,
+    };
+  };
+
+  const handlePointerDown = (e: React.PointerEvent<SVGSVGElement>) => {
+    // Only start marquee drag when pressing background or non-atom area (or with drag movement)
+    if (e.button !== 0) return;
+    const pt = clientToSvg(e.clientX, e.clientY);
+    setDragBox({
+      startX: pt.x,
+      startY: pt.y,
+      curX: pt.x,
+      curY: pt.y,
+      additive: e.shiftKey,
+    });
+  };
+
+  const handlePointerMove = (e: React.PointerEvent<SVGSVGElement>) => {
+    if (!dragBox) return;
+    const pt = clientToSvg(e.clientX, e.clientY);
+    setDragBox((prev) => (prev ? { ...prev, curX: pt.x, curY: pt.y } : null));
+  };
+
+  const handlePointerUp = () => {
+    if (!dragBox) return;
+    const dx = Math.abs(dragBox.curX - dragBox.startX);
+    const dy = Math.abs(dragBox.curY - dragBox.startY);
+    if (dx > 8 || dy > 8) {
+      const minX = Math.min(dragBox.startX, dragBox.curX);
+      const maxX = Math.max(dragBox.startX, dragBox.curX);
+      const minY = Math.min(dragBox.startY, dragBox.curY);
+      const maxY = Math.max(dragBox.startY, dragBox.curY);
+      const inside: number[] = [];
+      for (const a of geo.atoms) {
+        const sx = tx(a.x);
+        const sy = ty(a.y);
+        if (sx >= minX && sx <= maxX && sy >= minY && sy <= maxY) {
+          inside.push(a.idx);
+        }
+      }
+      if (inside.length > 0) {
+        if (dragBox.additive) {
+          const merged = new Set([...selectedAtoms, ...inside]);
+          onChangeSelectedAtoms(Array.from(merged).sort((a, b) => a - b));
+        } else {
+          onChangeSelectedAtoms(inside);
+        }
+      }
+    }
+    setDragBox(null);
+  };
+
+  const handleAtomClick = (e: React.MouseEvent, idx: number) => {
+    e.stopPropagation();
+    if (selSet.has(idx)) {
+      onChangeSelectedAtoms(selectedAtoms.filter((i) => i !== idx));
+    } else {
+      onChangeSelectedAtoms([...selectedAtoms, idx].sort((a, b) => a - b));
+    }
+  };
+
+  const handleAtomDoubleClick = (e: React.MouseEvent, idx: number) => {
+    e.stopPropagation();
+    // Auto-select the smallest ring or auto-region containing this atom
+    const containing = geo.autoRegions
+      .filter((r) => r.atoms.includes(idx))
+      .sort((a, b) => a.atoms.length - b.atoms.length);
+    if (containing.length > 0) {
+      onChangeSelectedAtoms(containing[0].atoms);
+    }
+  };
+
+  const accentColor = selectionMode === 'modify' ? '#0d9488' : '#2563eb';
+  const accentSoft = selectionMode === 'modify' ? 'rgba(13, 148, 136, 0.24)' : 'rgba(37, 99, 235, 0.22)';
+  const fontSize = Math.max(9.5, Math.min(13, scale * 0.42));
+  const hitRadius = Math.max(9, Math.min(15, scale * 0.44));
+
+  return (
+    <div className="region-selector-card">
+      <div className="region-header-row">
+        <div>
+          <h4 style={{ margin: 0, fontSize: 14.5, display: 'flex', alignItems: 'center', gap: 6 }}>
+            <Crosshair size={16} color={accentColor} />
+            위치 / 영역 지정 구조 변형 탐색기
+          </h4>
+          <div style={{ fontSize: 11.5, color: '#64748b', marginTop: 2 }}>
+            <strong>원자 클릭</strong>(단일 위치 지정) · <strong>더블클릭</strong>(고리/링커 선택) · <strong>마우스 드래그</strong>(박스 영역 선택)
+          </div>
+        </div>
+
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+          <div className="region-mode-switch">
+            <button
+              type="button"
+              className={`region-mode-btn ${selectionMode === 'modify' ? 'active-modify' : ''}`}
+              onClick={() => onChangeMode('modify')}
+              title="선택한 위치·영역에만 집중해서 다양한 구조 변형 예시를 추천합니다"
+            >
+              <Crosshair size={13} /> 변형 영역 지정
+            </button>
+            <button
+              type="button"
+              className={`region-mode-btn ${selectionMode === 'lock' ? 'active-lock' : ''}`}
+              onClick={() => onChangeMode('lock')}
+              title="선택한 핵심 골격을 고정(보호)하고 나머지 부위만 변형합니다"
+            >
+              <Lock size={13} /> 보호 골격 잠금
+            </button>
+          </div>
+
+          <label style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 11.5, fontWeight: 600, color: '#475569', cursor: 'pointer' }}>
+            <input
+              type="checkbox"
+              checked={showLiabilities}
+              onChange={(e) => setShowLiabilities(e.target.checked)}
+            />
+            취약 부위 표시
+          </label>
+        </div>
+      </div>
+
+      {/* Quick Smart-Select Region Chips */}
+      <div className="region-quick-row">
+        <span style={{ fontSize: 11.5, fontWeight: 700, color: '#475569' }}>빠른 영역 선택:</span>
+        {allLiabilityAtoms.length > 0 && (
+          <button
+            type="button"
+            className="region-chip liability"
+            onClick={() => onChangeSelectedAtoms(allLiabilityAtoms)}
+            title="탐지된 PAINS/hERG/CYP 취약 부위 원자를 한 번에 선택"
+          >
+            <Sparkles size={11} /> 취약 부위 ({allLiabilityAtoms.length})
+          </button>
+        )}
+        {geo.autoRegions.map((reg) => {
+          const isSame =
+            selectedAtoms.length === reg.atoms.length &&
+            reg.atoms.every((a) => selSet.has(a));
+          return (
+            <button
+              key={reg.id}
+              type="button"
+              className={`region-chip ${reg.kind === 'linker' ? 'linker' : ''} ${isSame ? 'active' : ''}`}
+              onClick={() => onChangeSelectedAtoms(isSame ? [] : reg.atoms)}
+            >
+              {reg.label}
+            </button>
+          );
+        })}
+        {selectedAtoms.length > 0 && (
+          <button
+            type="button"
+            className="region-chip reset"
+            onClick={() => onChangeSelectedAtoms([])}
+          >
+            <RotateCcw size={11} /> 선택 해제
+          </button>
+        )}
+      </div>
+
+      {/* Interactive 2D SVG Molecule Canvas */}
+      <div className="region-canvas-wrap">
+        <svg
+          ref={svgRef}
+          viewBox={`0 0 ${W} ${H}`}
+          className="region-svg"
+          onPointerDown={handlePointerDown}
+          onPointerMove={handlePointerMove}
+          onPointerUp={handlePointerUp}
+          onPointerLeave={() => {
+            setHoveredAtom(null);
+            if (dragBox) handlePointerUp();
+          }}
+        >
+          {/* Subtle grid dots */}
+          <defs>
+            <pattern id="molGrid" width="24" height="24" patternUnits="userSpaceOnUse">
+              <circle cx="2" cy="2" r="0.8" fill="#e2e8f0" />
+            </pattern>
+          </defs>
+          <rect x={0} y={0} width={W} height={H} fill="url(#molGrid)" rx={8} />
+
+          {/* 1. Selected Internal Bonds Glow & Cut-Bond Highlight */}
+          {geo.bonds.map((b) => {
+            const p1 = geo.atoms[b.a1];
+            const p2 = geo.atoms[b.a2];
+            const x1 = tx(p1.x);
+            const y1 = ty(p1.y);
+            const x2 = tx(p2.x);
+            const y2 = ty(p2.y);
+            const in1 = selSet.has(b.a1);
+            const in2 = selSet.has(b.a2);
+            if (in1 && in2) {
+              return (
+                <line
+                  key={`glow_${b.idx}`}
+                  x1={x1}
+                  y1={y1}
+                  x2={x2}
+                  y2={y2}
+                  stroke={accentSoft}
+                  strokeWidth={11}
+                  strokeLinecap="round"
+                />
+              );
+            }
+            if (in1 !== in2 && selectionMode === 'modify') {
+              return (
+                <line
+                  key={`cut_${b.idx}`}
+                  x1={x1}
+                  y1={y1}
+                  x2={x2}
+                  y2={y2}
+                  stroke="#f59e0b"
+                  strokeWidth={5}
+                  strokeDasharray="4,3"
+                  strokeOpacity={0.75}
+                  strokeLinecap="round"
+                />
+              );
+            }
+            return null;
+          })}
+
+          {/* 2. ADME Liability Halos + Selected Atom Halos */}
+          {geo.atoms.map((a) => {
+            const cx = tx(a.x);
+            const cy = ty(a.y);
+            const isSel = selSet.has(a.idx);
+            const isAnchor = selectionMode === 'modify' && anchorSet.has(a.idx);
+            const liabColor = painsSet.has(a.idx)
+              ? '#dc2626'
+              : hergSet.has(a.idx)
+              ? '#9333ea'
+              : softSet.has(a.idx)
+              ? '#ea580c'
+              : null;
+
+            return (
+              <g key={`halo_${a.idx}`}>
+                {showLiabilities && liabColor && !isSel && (
+                  <circle
+                    cx={cx}
+                    cy={cy}
+                    r={hitRadius * 0.92}
+                    fill={liabColor}
+                    fillOpacity={0.14}
+                    stroke={liabColor}
+                    strokeOpacity={0.55}
+                    strokeWidth={1.2}
+                    strokeDasharray="2.5,2"
+                  />
+                )}
+                {isAnchor && (
+                  <circle
+                    cx={cx}
+                    cy={cy}
+                    r={hitRadius * 0.72}
+                    fill="rgba(245, 158, 11, 0.18)"
+                    stroke="#d97706"
+                    strokeWidth={1.5}
+                    strokeDasharray="3,2"
+                  />
+                )}
+                {isSel && (
+                  <circle
+                    cx={cx}
+                    cy={cy}
+                    r={hitRadius}
+                    fill={accentSoft}
+                    stroke={accentColor}
+                    strokeWidth={2}
+                  />
+                )}
+                {hoveredAtom === a.idx && !isSel && (
+                  <circle
+                    cx={cx}
+                    cy={cy}
+                    r={hitRadius * 0.95}
+                    fill="rgba(15, 23, 42, 0.08)"
+                    stroke="#64748b"
+                    strokeWidth={1.3}
+                  />
+                )}
+              </g>
+            );
+          })}
+
+          {/* 3. Chemical Bonds */}
+          {geo.bonds.map((b) => {
+            const p1 = geo.atoms[b.a1];
+            const p2 = geo.atoms[b.a2];
+            const x1 = tx(p1.x);
+            const y1 = ty(p1.y);
+            const x2 = tx(p2.x);
+            const y2 = ty(p2.y);
+            const dx = x2 - x1;
+            const dy = y2 - y1;
+            const len = Math.hypot(dx, dy) || 1;
+            const nx = -dy / len;
+            const ny = dx / len;
+            const off = Math.min(3.8, scale * 0.12);
+            const strokeColor =
+              selSet.has(b.a1) && selSet.has(b.a2) ? accentColor : '#1e293b';
+
+            if (b.order === 2) {
+              if (b.ringSide !== 0) {
+                const s = b.ringSide;
+                const trim = 0.14;
+                return (
+                  <g key={`b_${b.idx}`} stroke={strokeColor} strokeWidth={1.75} strokeLinecap="round">
+                    <line x1={x1} y1={y1} x2={x2} y2={y2} />
+                    <line
+                      x1={x1 + dx * trim + nx * off * 1.35 * s}
+                      y1={y1 + dy * trim + ny * off * 1.35 * s}
+                      x2={x2 - dx * trim + nx * off * 1.35 * s}
+                      y2={y2 - dy * trim + ny * off * 1.35 * s}
+                      strokeWidth={1.55}
+                    />
+                  </g>
+                );
+              }
+              return (
+                <g key={`b_${b.idx}`} stroke={strokeColor} strokeWidth={1.65} strokeLinecap="round">
+                  <line x1={x1 + nx * off * 0.75} y1={y1 + ny * off * 0.75} x2={x2 + nx * off * 0.75} y2={y2 + ny * off * 0.75} />
+                  <line x1={x1 - nx * off * 0.75} y1={y1 - ny * off * 0.75} x2={x2 - nx * off * 0.75} y2={y2 - ny * off * 0.75} />
+                </g>
+              );
+            }
+
+            if (b.order === 3) {
+              return (
+                <g key={`b_${b.idx}`} stroke={strokeColor} strokeWidth={1.55} strokeLinecap="round">
+                  <line x1={x1} y1={y1} x2={x2} y2={y2} />
+                  <line x1={x1 + nx * off * 1.2} y1={y1 + ny * off * 1.2} x2={x2 + nx * off * 1.2} y2={y2 + ny * off * 1.2} />
+                  <line x1={x1 - nx * off * 1.2} y1={y1 - ny * off * 1.2} x2={x2 - nx * off * 1.2} y2={y2 - ny * off * 1.2} />
+                </g>
+              );
+            }
+
+            return (
+              <line
+                key={`b_${b.idx}`}
+                x1={x1}
+                y1={y1}
+                x2={x2}
+                y2={y2}
+                stroke={strokeColor}
+                strokeWidth={1.8}
+                strokeLinecap="round"
+              />
+            );
+          })}
+
+          {/* 4. Atom Labels & Interactive Click Targets */}
+          {geo.atoms.map((a) => {
+            const cx = tx(a.x);
+            const cy = ty(a.y);
+            const label = formatAtomDisplay(a);
+            const fillColor = CPK_COLORS[a.symbol] ?? '#0f172a';
+            const isSel = selSet.has(a.idx);
+            return (
+              <g
+                key={`a_${a.idx}`}
+                style={{ cursor: 'pointer' }}
+                onClick={(e) => handleAtomClick(e, a.idx)}
+                onDoubleClick={(e) => handleAtomDoubleClick(e, a.idx)}
+                onMouseEnter={() => setHoveredAtom(a.idx)}
+                onMouseLeave={() => setHoveredAtom((cur) => (cur === a.idx ? null : cur))}
+              >
+                {label && (
+                  <>
+                    <circle
+                      cx={cx}
+                      cy={cy}
+                      r={Math.max(6.5, fontSize * 0.62)}
+                      fill={isSel ? '#f0fdfa' : '#ffffff'}
+                      fillOpacity={0.92}
+                    />
+                    <text
+                      x={cx}
+                      y={cy + fontSize * 0.35}
+                      textAnchor="middle"
+                      fontSize={fontSize}
+                      fontWeight={700}
+                      fill={fillColor}
+                      style={{ userSelect: 'none', pointerEvents: 'none' }}
+                    >
+                      {label}
+                    </text>
+                  </>
+                )}
+                {/* Invisible generous hit target for effortless clicking */}
+                <circle cx={cx} cy={cy} r={hitRadius} fill="transparent" />
+                <title>
+                  원자 #{a.idx + 1} ({a.symbol}
+                  {a.implicitH > 0 ? `H${a.implicitH}` : ''}) — 클릭: 선택/해제 · 더블클릭: 고리/영역 선택
+                </title>
+              </g>
+            );
+          })}
+
+          {/* 5. Drag Marquee Rectangle */}
+          {dragBox && (Math.abs(dragBox.curX - dragBox.startX) > 4 || Math.abs(dragBox.curY - dragBox.startY) > 4) && (
+            <rect
+              x={Math.min(dragBox.startX, dragBox.curX)}
+              y={Math.min(dragBox.startY, dragBox.curY)}
+              width={Math.abs(dragBox.curX - dragBox.startX)}
+              height={Math.abs(dragBox.curY - dragBox.startY)}
+              fill={accentSoft}
+              stroke={accentColor}
+              strokeWidth={1.6}
+              strokeDasharray="5,3"
+              rx={4}
+              style={{ pointerEvents: 'none' }}
+            />
+          )}
+        </svg>
+      </div>
+
+      {/* Live Topology Diagnosis Strip */}
+      <div className={`region-status-strip ${selectionMode === 'lock' ? 'lock-mode' : 'modify-mode'}`}>
+        <span>
+          {selectionMode === 'lock' && selectedAtoms.length > 0
+            ? `🔒 보호 골격 잠금: ${selectedAtoms.length}개 원자 고정됨 — 선택되지 않은 바깥 영역에서만 구조 변형을 추천합니다.`
+            : topology.summaryKo}
+        </span>
+        {selectionMode === 'modify' && topology.cutBonds.length > 0 && (
+          <span className="pill pill-amber">
+            연결점 {topology.cutBonds.length}개 · 주황 점선 = 교체 경계
+          </span>
+        )}
+      </div>
+    </div>
+  );
+};
