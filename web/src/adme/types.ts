@@ -6,6 +6,11 @@ export type TargetProfilePreset =
   | 'cyclic_peptide'
   | 'macrocycle';
 
+export type ModalityStandardMode = 'auto' | 'small' | 'medium';
+
+export const SMALL_MOLECULE_PRESETS: TargetProfilePreset[] = ['oral', 'cns', 'high_solubility'];
+export const MEDIUM_MOLECULE_PRESETS: TargetProfilePreset[] = ['protac', 'cyclic_peptide', 'macrocycle'];
+
 export function isBro5Preset(tpp: TargetProfilePreset): boolean {
   return tpp === 'protac' || tpp === 'cyclic_peptide' || tpp === 'macrocycle';
 }

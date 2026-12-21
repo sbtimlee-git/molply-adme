@@ -415,6 +415,36 @@ function analyzeAmideBonds(mol: OCL.Molecule): {
   };
 }
 
+/**
+ * Automatically classify a molecule into Small Molecule vs Medium-Sized (PROTAC / Cyclic Peptide / Macrocycle)
+ * based on molecular weight, fundamental macrocycle ring size (>=12), and peptide amide count.
+ */
+export function detectAutoModalityPreset(
+  smiles: string,
+  preferredSmallPreset: TargetProfilePreset = 'oral'
+): TargetProfilePreset {
+  try {
+    const { mol } = standardizeMolecule(smiles);
+    const mw = mol.getMolecularFormula().relativeWeight;
+    const { largestRingSize } = findLargestFundamentalRing(mol);
+    const isMacrocycle = largestRingSize >= 12;
+    const { amideBondCount } = analyzeAmideBonds(mol);
+
+    if (isMacrocycle && amideBondCount >= 3) {
+      return 'cyclic_peptide';
+    }
+    if (isMacrocycle && mw >= 450) {
+      return 'macrocycle';
+    }
+    if (mw > 500) {
+      return 'protac';
+    }
+    return isBro5Preset(preferredSmallPreset) ? 'oral' : preferredSmallPreset;
+  } catch {
+    return isBro5Preset(preferredSmallPreset) ? 'oral' : preferredSmallPreset;
+  }
+}
+
 export function predictADME(
   smiles: string,
   name = 'Molecule',

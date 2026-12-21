@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { predictADME, renderDiffSvg, renderLiabilitySvg } from './predictor';
+import { detectAutoModalityPreset, predictADME, renderDiffSvg, renderLiabilitySvg } from './predictor';
 import { extractMolecule2DGeometry } from './regionEngine';
 import {
   exportCandidatesToCsv,
@@ -180,4 +180,21 @@ describe('MolPly-ADME Client-Side Web Engine', () => {
     expect(siteOpt.totalGenerated).toBeGreaterThanOrEqual(8);
     expect(siteOpt.allCandidates.some((c) => c.ruleId === 'site_nh_me')).toBe(true);
   });
+
+  it('auto-detects small molecule vs bRo5 modality (PROTAC / Cyclic Peptide / Macrocycle) and reverts to small molecule on small structures', () => {
+    const protacSmi = 'O=C1CCC(N2C(=O)c3ccc(NCCOCCOCCOCCNC(=O)c4ccc(Oc5ccc(C#N)c(Cl)c5)cc4)cc3C2=O)C(=O)N1';
+    const cycPep =
+      'CC(C)C[C@@H]1NC(=O)[C@H](C)NC(=O)[C@H](Cc2ccccc2)N(C)C(=O)[C@@H]2CCCN2C(=O)[C@H](C(C)C)NC(=O)[C@H](Cc2ccc(O)cc2)NC1=O';
+    const macroSmi = 'COc1ccc2c(c1)NC(=O)c1cc(OCc3ccccc3)ccc1OCCOCc1cnc(F)c(c1)NC2=O';
+
+    expect(detectAutoModalityPreset(protacSmi)).toBe('protac');
+    expect(detectAutoModalityPreset(cycPep)).toBe('cyclic_peptide');
+    expect(detectAutoModalityPreset(macroSmi)).toBe('macrocycle');
+
+    // Drawing or entering a small molecule after a medium-sized molecule reverts cleanly to small-molecule Ro5
+    expect(detectAutoModalityPreset('CC(=O)Oc1ccccc1C(=O)O')).toBe('oral');
+    expect(detectAutoModalityPreset('c1ccccc1')).toBe('oral');
+    expect(detectAutoModalityPreset('CC(C)Cc1ccc([C@H](C)C(=O)O)cc1', 'cns')).toBe('cns');
+  });
 });
+

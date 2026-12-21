@@ -1,5 +1,5 @@
 import React, { useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react';
-import { ExternalLink, RefreshCw, Settings2 } from 'lucide-react';
+import { Crosshair, ExternalLink, RefreshCw, Settings2 } from 'lucide-react';
 
 export interface MolPlyPayload {
   smiles: string;
@@ -14,6 +14,7 @@ export interface MolPlyPayload {
 
 export interface MolPlyEmbedHandle {
   loadMolecule: (smiles: string, name?: string) => void;
+  recenter: () => void;
 }
 
 interface MolPlyEmbedProps {
@@ -37,7 +38,11 @@ export const MolPlyEmbed = React.forwardRef<MolPlyEmbedHandle, MolPlyEmbedProps>
   ({ baseUrl, onBaseUrlChange, initialSmiles, initialName, onLiveChange, onExport }, ref) => {
     const iframeRef = useRef<HTMLIFrameElement | null>(null);
     const isReadyRef = useRef(false);
-    const pendingLoadRef = useRef<{ smiles: string; name?: string } | null>(null);
+    const pendingLoadRef = useRef<{ smiles?: string; molfile?: string; name?: string } | null>(null);
+    const lastKnownRef = useRef<{ smiles: string; molfile?: string; name?: string }>({
+      smiles: initialSmiles,
+      name: initialName,
+    });
     const onLiveChangeRef = useRef(onLiveChange);
     const onExportRef = useRef(onExport);
 
@@ -76,24 +81,42 @@ export const MolPlyEmbed = React.forwardRef<MolPlyEmbedHandle, MolPlyEmbedProps>
       // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [baseUrl, reloadKey]);
 
-    const sendLoad = (smiles: string, name?: string) => {
-      initialSmilesRef.current = smiles;
-      initialNameRef.current = name;
+    const postLoadMessage = (msg: { smiles?: string; molfile?: string; name?: string }) => {
       const win = iframeRef.current?.contentWindow;
       if (!win || !isReadyRef.current) {
-        pendingLoadRef.current = { smiles, name };
+        pendingLoadRef.current = msg;
         return;
       }
       try {
-        win.postMessage({ type: 'molply:load', smiles, name }, '*');
+        win.postMessage({ type: 'molply:load', ...msg }, '*');
       } catch {
         // Ignore cross-origin postMessage errors
+      }
+    };
+
+    const sendLoad = (smiles: string, name?: string) => {
+      initialSmilesRef.current = smiles;
+      initialNameRef.current = name;
+      lastKnownRef.current = { smiles, molfile: undefined, name };
+      postLoadMessage({ smiles, name });
+    };
+
+    const recenterCanvas = () => {
+      const cur = lastKnownRef.current;
+      if (!cur.smiles && !cur.molfile) return;
+      if (cur.molfile) {
+        postLoadMessage({ molfile: cur.molfile, name: cur.name });
+      } else if (cur.smiles) {
+        postLoadMessage({ smiles: cur.smiles, name: cur.name });
       }
     };
 
     useImperativeHandle(ref, () => ({
       loadMolecule: (smiles: string, name?: string) => {
         sendLoad(smiles, name);
+      },
+      recenter: () => {
+        recenterCanvas();
       },
     }));
 
@@ -115,7 +138,7 @@ export const MolPlyEmbed = React.forwardRef<MolPlyEmbedHandle, MolPlyEmbedProps>
             const pending = pendingLoadRef.current;
             pendingLoadRef.current = null;
             iframeRef.current?.contentWindow?.postMessage(
-              { type: 'molply:load', smiles: pending.smiles, name: pending.name },
+              { type: 'molply:load', ...pending },
               '*'
             );
           }
@@ -124,7 +147,13 @@ export const MolPlyEmbed = React.forwardRef<MolPlyEmbedHandle, MolPlyEmbedProps>
 
         if (data.type === 'molply:change' && data.payload && typeof data.payload === 'object') {
           const payload = data.payload as MolPlyPayload;
-          if (typeof payload.smiles === 'string' && payload.smiles.trim()) {
+          const smi = typeof payload.smiles === 'string' ? payload.smiles.trim() : '';
+          lastKnownRef.current = {
+            smiles: smi,
+            molfile: smi && payload.molfile ? payload.molfile : undefined,
+            name: payload.name || lastKnownRef.current.name,
+          };
+          if (smi) {
             onLiveChangeRef.current(payload);
           }
           return;
@@ -132,7 +161,13 @@ export const MolPlyEmbed = React.forwardRef<MolPlyEmbedHandle, MolPlyEmbedProps>
 
         if (data.type === 'molply:export' && data.payload && typeof data.payload === 'object') {
           const payload = data.payload as MolPlyPayload;
-          if (typeof payload.smiles === 'string' && payload.smiles.trim()) {
+          const smi = typeof payload.smiles === 'string' ? payload.smiles.trim() : '';
+          if (smi) {
+            lastKnownRef.current = {
+              smiles: smi,
+              molfile: payload.molfile || lastKnownRef.current.molfile,
+              name: payload.name || lastKnownRef.current.name,
+            };
             onExportRef.current(payload);
           }
           return;
@@ -166,6 +201,15 @@ export const MolPlyEmbed = React.forwardRef<MolPlyEmbedHandle, MolPlyEmbedProps>
           </div>
 
           <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+            <button
+              type="button"
+              className="adme-btn"
+              style={{ padding: '4px 10px', fontSize: 11.5 }}
+              onClick={recenterCanvas}
+              title="캔버스에서 분자를 화면 정중앙으로 맞춤 정렬"
+            >
+              <Crosshair size={12} /> 분자 중앙 정렬
+            </button>
             <button
               type="button"
               className="adme-btn"

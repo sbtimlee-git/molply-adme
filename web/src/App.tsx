@@ -13,10 +13,12 @@ import {
   Wrench,
 } from 'lucide-react';
 import {
+  detectAutoModalityPreset,
   initOclResources,
   predictADME,
   renderDiffSvg,
   renderLiabilitySvg,
+  standardizeMolecule,
 } from './adme/predictor';
 import {
   exportCandidatesToCsv,
@@ -29,9 +31,12 @@ import {
   BOTTLENECK_LABELS,
   BottleneckKey,
   CandidateSortMode,
+  MEDIUM_MOLECULE_PRESETS,
+  ModalityStandardMode,
   ModificationStrategyGroup,
   OptimizationResult,
   RegionSelectionMode,
+  SMALL_MOLECULE_PRESETS,
   STRATEGY_GROUP_LABELS,
   TPP_LABELS,
   TPP_SHORT_LABELS,
@@ -150,7 +155,9 @@ function downloadTextFile(content: string, filename: string, mime: string) {
 
 export const App: React.FC = () => {
   const [activeTab, setActiveTab] = useState<TabId>('input');
-  const [tpp, setTpp] = useState<TargetProfilePreset>('oral');
+  const [modalityMode, setModalityMode] = useState<ModalityStandardMode>('auto');
+  const [smallPreset, setSmallPreset] = useState<TargetProfilePreset>('oral');
+  const [mediumPreset, setMediumPreset] = useState<TargetProfilePreset>('protac');
   const [ph, setPh] = useState<number>(7.4);
 
   const [molplyUrl, setMolplyUrl] = useState<string>(() => {
@@ -168,9 +175,13 @@ export const App: React.FC = () => {
   });
   const molplyRef = useRef<MolPlyEmbedHandle | null>(null);
   const liveDebounceRef = useRef<number | null>(null);
+  const prevTabRef = useRef<TabId>('input');
 
   const [selectedExampleName, setSelectedExampleName] = useState<string>(EXAMPLE_MOLECULES[0].name);
   const [currentSmiles, setCurrentSmiles] = useState<string>(EXAMPLE_MOLECULES[0].smiles);
+  const currentSmilesRef = useRef<string>(EXAMPLE_MOLECULES[0].smiles);
+  currentSmilesRef.current = currentSmiles;
+
   const [smilesDraft, setSmilesDraft] = useState<string>(EXAMPLE_MOLECULES[0].smiles);
   const [currentName, setCurrentName] = useState<string>(EXAMPLE_MOLECULES[0].name);
 
@@ -188,6 +199,39 @@ export const App: React.FC = () => {
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [history, setHistory] = useState<HistoryEntry[]>([]);
   const [oclReady, setOclReady] = useState<boolean>(false);
+
+  const autoDetectedTpp: TargetProfilePreset = useMemo(
+    () => detectAutoModalityPreset(currentSmiles, smallPreset),
+    [currentSmiles, smallPreset]
+  );
+
+  const tpp: TargetProfilePreset = useMemo(() => {
+    if (modalityMode === 'small') return smallPreset;
+    if (modalityMode === 'medium') return mediumPreset;
+    return autoDetectedTpp;
+  }, [modalityMode, smallPreset, mediumPreset, autoDetectedTpp]);
+
+  const handleSelectExplicitTpp = useCallback((next: TargetProfilePreset) => {
+    if (isBro5Preset(next)) {
+      setModalityMode('medium');
+      setMediumPreset(next);
+    } else {
+      setModalityMode('small');
+      setSmallPreset(next);
+    }
+    setSelectedCats([]);
+  }, []);
+
+  const handleSwitchModalityMode = useCallback(
+    (nextMode: ModalityStandardMode) => {
+      setModalityMode(nextMode);
+      if (nextMode === 'medium' && isBro5Preset(autoDetectedTpp)) {
+        setMediumPreset(autoDetectedTpp);
+      }
+      setSelectedCats([]);
+    },
+    [autoDetectedTpp]
+  );
 
   const handleMolplyUrlChange = (url: string) => {
     setMolplyUrl(url);
@@ -210,6 +254,24 @@ export const App: React.FC = () => {
       }
     };
   }, []);
+
+  // Whenever returning to Tab 1 (1. 분자 입력), automatically fit & center the molecule on the visible MolPly canvas!
+  useEffect(() => {
+    if (activeTab === 'input' && prevTabRef.current !== 'input') {
+      let timer: number | null = null;
+      const raf = window.requestAnimationFrame(() => {
+        timer = window.setTimeout(() => {
+          molplyRef.current?.recenter();
+        }, 35);
+      });
+      prevTabRef.current = activeTab;
+      return () => {
+        window.cancelAnimationFrame(raf);
+        if (timer !== null) window.clearTimeout(timer);
+      };
+    }
+    prevTabRef.current = activeTab;
+  }, [activeTab]);
 
   const report: ADMEReport | null = useMemo(() => {
     void oclReady;
@@ -288,6 +350,23 @@ export const App: React.FC = () => {
     });
   }, []);
 
+  const resolveTppForSmiles = useCallback(
+    (smi: string, exampleHintTpp?: TargetProfilePreset): TargetProfilePreset => {
+      const nextSmall =
+        exampleHintTpp && !isBro5Preset(exampleHintTpp)
+          ? exampleHintTpp
+          : exampleHintTpp
+          ? 'oral'
+          : smallPreset;
+      const nextMedium =
+        exampleHintTpp && isBro5Preset(exampleHintTpp) ? exampleHintTpp : mediumPreset;
+      if (modalityMode === 'small') return nextSmall;
+      if (modalityMode === 'medium') return nextMedium;
+      return detectAutoModalityPreset(smi, nextSmall);
+    },
+    [modalityMode, smallPreset, mediumPreset]
+  );
+
   const applyMolecule = useCallback(
     (
       smi: string,
@@ -295,12 +374,22 @@ export const App: React.FC = () => {
       pushToMolply = true,
       nextTab?: TabId,
       exampleName = '',
-      overrideTpp?: TargetProfilePreset
+      exampleDefaultTpp?: TargetProfilePreset
     ) => {
       try {
-        const useTpp = overrideTpp ?? tpp;
-        const rep = predictADME(smi, name, useTpp, ph);
-        if (overrideTpp) setTpp(overrideTpp);
+        if (exampleDefaultTpp) {
+          if (isBro5Preset(exampleDefaultTpp)) {
+            setMediumPreset(exampleDefaultTpp);
+            setSmallPreset('oral');
+          } else {
+            setSmallPreset(exampleDefaultTpp);
+          }
+        } else if (!exampleName && modalityMode === 'auto') {
+          setSmallPreset('oral');
+        }
+        const effectiveForMol = resolveTppForSmiles(smi, exampleDefaultTpp);
+        const rep = predictADME(smi, name, effectiveForMol, ph);
+        currentSmilesRef.current = rep.smiles;
         setCurrentSmiles(rep.smiles);
         setSmilesDraft(rep.smiles);
         setCurrentName(name);
@@ -318,7 +407,7 @@ export const App: React.FC = () => {
         setErrorMsg(err instanceof Error ? err.message : '유효하지 않은 SMILES입니다.');
       }
     },
-    [tpp, ph, recordHistory]
+    [modalityMode, resolveTppForSmiles, ph, recordHistory]
   );
 
   // Real-time sync as user draws in live MolPly iframe (debounced to keep drawing smooth)
@@ -326,29 +415,49 @@ export const App: React.FC = () => {
     (payload: MolPlyPayload) => {
       const smi = payload.smiles?.trim();
       if (!smi) return;
+      try {
+        const { canonicalSmiles } = standardizeMolecule(smi);
+        // Ignore echo events (e.g. from recenter() or initial load) when canonical structure hasn't changed
+        if (canonicalSmiles === currentSmilesRef.current) {
+          return;
+        }
+      } catch {
+        // Ignore transient invalid drawing states
+        return;
+      }
+
       setSmilesDraft(smi);
       if (liveDebounceRef.current !== null) {
         window.clearTimeout(liveDebounceRef.current);
       }
       liveDebounceRef.current = window.setTimeout(() => {
         try {
-          const rep = predictADME(smi, payload.name || 'MolPly Molecule', tpp, ph);
-          setCurrentSmiles((prev) => {
-            if (prev === rep.smiles) return prev;
+          if (modalityMode === 'auto') {
+            setSmallPreset('oral');
+          }
+          const nextTpp =
+            modalityMode === 'small'
+              ? smallPreset
+              : modalityMode === 'medium'
+              ? mediumPreset
+              : detectAutoModalityPreset(smi, 'oral');
+          const rep = predictADME(smi, payload.name || 'MolPly Molecule', nextTpp, ph);
+          if (rep.smiles !== currentSmilesRef.current) {
+            currentSmilesRef.current = rep.smiles;
+            setCurrentSmiles(rep.smiles);
             setSelectedExampleName('');
             setSelectedCats([]);
             setSelectedAtomIndices([]);
             setStrategyFilter('all');
             setCompareRank(1);
-            return rep.smiles;
-          });
+          }
           if (payload.name) setCurrentName(payload.name);
         } catch {
           // Ignore transient incomplete drawing states
         }
-      }, 280);
+      }, 240);
     },
-    [tpp, ph]
+    [modalityMode, smallPreset, mediumPreset, ph]
   );
 
   // Explicit Apply/Export click inside MolPly iframe -> record history & jump to ADME tab
@@ -359,6 +468,20 @@ export const App: React.FC = () => {
     },
     [applyMolecule]
   );
+
+  // Clicking "ADME 분석 실행" on Tab 1: only push to MolPly if user manually typed a different SMILES in the text box
+  const handleRunFromDraft = useCallback(() => {
+    let shouldPush = true;
+    try {
+      const { canonicalSmiles } = standardizeMolecule(smilesDraft);
+      if (canonicalSmiles === currentSmilesRef.current) {
+        shouldPush = false;
+      }
+    } catch {
+      shouldPush = true;
+    }
+    applyMolecule(smilesDraft, currentName || 'Custom Molecule', shouldPush, 'adme', selectedExampleName);
+  }, [smilesDraft, currentName, selectedExampleName, applyMolecule]);
 
   const handleSelectRegion = useCallback((atoms: number[]) => {
     setSelectedAtomIndices(atoms);
@@ -401,7 +524,85 @@ export const App: React.FC = () => {
   }, [displayedCandidates, compareRank]);
 
   const bro5Mode = isBro5Preset(tpp);
-  const showBro5Details = bro5Mode || (report ? report.physchem.mw > 500 || report.physchem.isMacrocycle : false);
+  const autoIsBro5 = isBro5Preset(autoDetectedTpp);
+
+  const renderModalityStandardBar = () => (
+    <div className="modality-bar">
+      <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+        <span style={{ fontSize: 12.5, fontWeight: 800, color: '#0f172a' }}>📐 ADME 해석 기준:</span>
+        <div className="modality-seg-group" role="group" aria-label="저분자 중분자 기준 선택">
+          <button
+            type="button"
+            className={`modality-seg-btn ${modalityMode === 'auto' ? 'active-auto' : ''}`}
+            onClick={() => handleSwitchModalityMode('auto')}
+            title="분자량(MW)과 고리 크기(매크로사이클)를 분석해 저분자/중분자 기준을 자동으로 전환합니다"
+          >
+            🔄 자동 판별
+          </button>
+          <button
+            type="button"
+            className={`modality-seg-btn ${modalityMode === 'small' ? 'active-small' : ''}`}
+            onClick={() => handleSwitchModalityMode('small')}
+            title="항상 저분자(Small Molecule · Lipinski Ro5 / CNS / 고용해도) 기준으로 해석합니다"
+          >
+            💊 저분자 기준 (Ro5)
+          </button>
+          <button
+            type="button"
+            className={`modality-seg-btn ${modalityMode === 'medium' ? 'active-medium' : ''}`}
+            onClick={() => handleSwitchModalityMode('medium')}
+            title="항상 중분자(PROTAC · 고리형 펩타이드 · 매크로사이클 bRo5) 기준으로 해석합니다"
+          >
+            🧬 중분자 기준 (bRo5)
+          </button>
+        </div>
+      </div>
+
+      <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+        {modalityMode === 'small' && (
+          <select
+            className="adme-select"
+            style={{ width: 'auto', padding: '5px 10px', fontSize: 12, fontWeight: 700 }}
+            value={smallPreset}
+            onChange={(e) => {
+              setSmallPreset(e.target.value as TargetProfilePreset);
+              setSelectedCats([]);
+            }}
+            aria-label="저분자 세부 프로파일"
+          >
+            {SMALL_MOLECULE_PRESETS.map((k) => (
+              <option key={k} value={k}>
+                세부: {TPP_LABELS[k]}
+              </option>
+            ))}
+          </select>
+        )}
+        {modalityMode === 'medium' && (
+          <select
+            className="adme-select"
+            style={{ width: 'auto', padding: '5px 10px', fontSize: 12, fontWeight: 700 }}
+            value={mediumPreset}
+            onChange={(e) => {
+              setMediumPreset(e.target.value as TargetProfilePreset);
+              setSelectedCats([]);
+            }}
+            aria-label="중분자 세부 프로파일"
+          >
+            {MEDIUM_MOLECULE_PRESETS.map((k) => (
+              <option key={k} value={k}>
+                세부: {TPP_LABELS[k]}
+              </option>
+            ))}
+          </select>
+        )}
+        <span className={`pill ${bro5Mode ? 'pill-purple' : 'pill-blue'}`} style={{ fontSize: 12 }}>
+          현재 적용: {bro5Mode ? '🧬 중분자' : '💊 저분자'} · {TPP_SHORT_LABELS[tpp]}
+          {modalityMode === 'auto' ? ' (자동)' : ' (수동 고정)'}
+          {report ? ` · MW ${report.physchem.mw.toFixed(1)}` : ''}
+        </span>
+      </div>
+    </div>
+  );
 
   return (
     <div className="adme-page">
@@ -413,20 +614,27 @@ export const App: React.FC = () => {
             MolPly-ADME
           </h1>
           <p>
-            MolPly 2D 실시간 연동 · 소분자(Ro5) &amp; 중분자(PROTAC·고리형 펩타이드·매크로사이클 bRo5) ADME(+Tox) · 위치/영역 지정 구조 변형 추천
+            MolPly 2D 실시간 연동 · 저분자(Ro5) &amp; 중분자(PROTAC·고리형 펩타이드·매크로사이클 bRo5) ADME(+Tox) · 위치/영역 지정 구조 변형 추천
           </p>
         </div>
         <div className="adme-top-actions">
           <select
             className="adme-top-select"
-            value={tpp}
-            onChange={(e) => {
-              setTpp(e.target.value as TargetProfilePreset);
-              setSelectedCats([]);
-            }}
-            title="목표 모달리티 / 프로파일 (TPP)"
+            value={modalityMode}
+            onChange={(e) => handleSwitchModalityMode(e.target.value as ModalityStandardMode)}
+            title="저분자 / 중분자 기준 모드"
           >
-            <optgroup label="소분자 기준 (Small Molecule · Ro5)">
+            <option value="auto">기준: 🔄 자동 판별 ({bro5Mode ? '중분자' : '저분자'})</option>
+            <option value="small">기준: 💊 저분자 고정 (Ro5)</option>
+            <option value="medium">기준: 🧬 중분자 고정 (bRo5)</option>
+          </select>
+          <select
+            className="adme-top-select"
+            value={tpp}
+            onChange={(e) => handleSelectExplicitTpp(e.target.value as TargetProfilePreset)}
+            title="세부 목표 모달리티 / 프로파일 (TPP)"
+          >
+            <optgroup label="저분자 기준 (Small Molecule · Ro5)">
               <option value="oral">TPP: {TPP_LABELS.oral}</option>
               <option value="cns">TPP: {TPP_LABELS.cns}</option>
               <option value="high_solubility">TPP: {TPP_LABELS.high_solubility}</option>
@@ -476,54 +684,57 @@ export const App: React.FC = () => {
           </div>
         )}
 
-        {/* Auto-Detection Banner for Medium-Sized / bRo5 Molecules */}
-        {report && !bro5Mode && report.physchem.suggestedPreset && (
+        {/* Mismatch Notice Banner when user manually locked Small vs Medium opposite to molecule structure */}
+        {report && modalityMode === 'medium' && !autoIsBro5 && (
           <div className="bro5-banner">
             <div>
-              <strong>💡 중분자(bRo5) 구조 감지:</strong> 현재 분자는{' '}
-              <strong>MW {report.physchem.mw.toFixed(1)} Da</strong>
-              {report.physchem.isMacrocycle ? ` · ${report.physchem.largestRingSize}원 매크로사이클` : ''}
-              {report.physchem.amideBondCount >= 3 ? ` · 아마이드 ${report.physchem.amideBondCount}개` : ''}입니다.
-              소분자 Lipinski Ro5 대신 중분자 전용 기준으로 평가할 수 있습니다.
+              <strong>💡 저분자 구조 감지 (MW {report.physchem.mw.toFixed(1)} Da):</strong> 현재 수동으로{' '}
+              <strong>중분자 기준({TPP_SHORT_LABELS[tpp]})</strong>이 선택되어 있습니다. 저분자 기준으로 전환할까요?
             </div>
             <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
               <button
                 type="button"
                 className="adme-btn primary"
                 style={{ padding: '5px 11px', fontSize: 12 }}
-                onClick={() => {
-                  setTpp(report.physchem.suggestedPreset!);
-                  setSelectedCats([]);
-                }}
+                onClick={() => handleSwitchModalityMode('small')}
               >
-                {TPP_SHORT_LABELS[report.physchem.suggestedPreset]} 기준 적용
+                💊 저분자 기준 (Ro5)으로 전환
               </button>
-              {report.physchem.suggestedPreset !== 'protac' && (
-                <button
-                  type="button"
-                  className="adme-btn"
-                  style={{ padding: '5px 10px', fontSize: 12 }}
-                  onClick={() => {
-                    setTpp('protac');
-                    setSelectedCats([]);
-                  }}
-                >
-                  PROTAC 기준
-                </button>
-              )}
-              {report.physchem.suggestedPreset !== 'cyclic_peptide' && (
-                <button
-                  type="button"
-                  className="adme-btn"
-                  style={{ padding: '5px 10px', fontSize: 12 }}
-                  onClick={() => {
-                    setTpp('cyclic_peptide');
-                    setSelectedCats([]);
-                  }}
-                >
-                  고리형 펩타이드 기준
-                </button>
-              )}
+              <button
+                type="button"
+                className="adme-btn"
+                style={{ padding: '5px 10px', fontSize: 12 }}
+                onClick={() => handleSwitchModalityMode('auto')}
+              >
+                🔄 자동 판별 켜기
+              </button>
+            </div>
+          </div>
+        )}
+
+        {report && modalityMode === 'small' && autoIsBro5 && (
+          <div className="bro5-banner">
+            <div>
+              <strong>💡 중분자(bRo5) 구조 감지 (MW {report.physchem.mw.toFixed(1)} Da):</strong> 현재 수동으로{' '}
+              <strong>저분자 기준({TPP_SHORT_LABELS[tpp]})</strong>이 선택되어 있습니다. 중분자 기준으로 전환할까요?
+            </div>
+            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                className="adme-btn primary"
+                style={{ padding: '5px 11px', fontSize: 12 }}
+                onClick={() => handleSwitchModalityMode('medium')}
+              >
+                🧬 중분자 기준 ({TPP_SHORT_LABELS[autoDetectedTpp]})으로 전환
+              </button>
+              <button
+                type="button"
+                className="adme-btn"
+                style={{ padding: '5px 10px', fontSize: 12 }}
+                onClick={() => handleSwitchModalityMode('auto')}
+              >
+                🔄 자동 판별 켜기
+              </button>
             </div>
           </div>
         )}
@@ -549,7 +760,9 @@ export const App: React.FC = () => {
                 MPO {report.mpoScore.toFixed(1)}
               </span>
             )}
-            {bro5Mode && <span className="pill pill-purple">{TPP_SHORT_LABELS[tpp]}</span>}
+            <span className={`pill ${bro5Mode ? 'pill-purple' : 'pill-blue'}`}>
+              {bro5Mode ? TPP_SHORT_LABELS[tpp] : '저분자 Ro5'}
+            </span>
           </button>
           <button
             type="button"
@@ -579,13 +792,15 @@ export const App: React.FC = () => {
         )}
 
         {/* =============================================================== */}
-        {/* TAB 1: LIVE MOLPLY IFRAME INPUT (kept mounted across tab swaps) */}
+        {/* TAB 1: LIVE MOLPLY IFRAME INPUT (kept full-size offscreen)      */}
         {/* =============================================================== */}
-        <div style={{ display: activeTab === 'input' ? 'block' : 'none' }}>
+        <div className={activeTab === 'input' ? '' : 'tab-keepalive-hidden'}>
           <div className="adme-card" style={{ marginBottom: 12 }}>
+            {renderModalityStandardBar()}
+
             <div className="adme-controls-row" style={{ marginBottom: 4 }}>
               <div className="adme-field">
-                <label>예시 리드 분자 불러오기 (소분자 · PROTAC · 고리형 펩타이드 · 매크로사이클)</label>
+                <label>예시 리드 분자 불러오기 (저분자 · PROTAC · 고리형 펩타이드 · 매크로사이클)</label>
                 <select
                   className="adme-select"
                   value={selectedExampleName}
@@ -598,7 +813,7 @@ export const App: React.FC = () => {
                   }}
                 >
                   <option value="">(직접 그린 구조)</option>
-                  <optgroup label="소분자 예시 (Small Molecule · Ro5)">
+                  <optgroup label="저분자 예시 (Small Molecule · Ro5)">
                     {EXAMPLE_MOLECULES.filter((ex) => ex.group === 'small').map((ex) => (
                       <option key={ex.name} value={ex.name}>
                         {ex.label}
@@ -622,7 +837,7 @@ export const App: React.FC = () => {
                   value={smilesDraft}
                   onChange={(e) => setSmilesDraft(e.target.value)}
                   onKeyDown={(e) => {
-                    if (e.key === 'Enter') applyMolecule(smilesDraft, 'Custom Molecule', true, 'adme');
+                    if (e.key === 'Enter') handleRunFromDraft();
                   }}
                   placeholder="SMILES 입력 후 Enter..."
                 />
@@ -631,14 +846,14 @@ export const App: React.FC = () => {
               <button
                 type="button"
                 className="adme-btn primary"
-                onClick={() => applyMolecule(smilesDraft, currentName || 'Custom Molecule', true, 'adme')}
+                onClick={handleRunFromDraft}
               >
                 <Play size={15} />
                 ADME 분석 실행
               </button>
             </div>
             <div style={{ fontSize: 12, color: '#64748b' }}>
-              💡 아래 <strong>MolPly</strong>는 GitHub Pages 라이브 버전을 실시간 연동합니다. 중분자(PROTAC·고리형 펩타이드·매크로사이클)를 불러오거나 직접 그리면 상단 <strong>TPP 모달리티 기준</strong>을 전환해 분석하고, <strong>3번 탭</strong>에서 원하는 위치/영역을 직접 지정해 다양한 구조 변형을 추천받을 수 있습니다.
+              💡 상단에서 <strong>🔄 자동 판별 / 💊 저분자 기준(Ro5) / 🧬 중분자 기준(bRo5)</strong>을 직접 선택할 수 있습니다. 자동 판별 모드에서는 중분자 예시를 본 뒤 저분자를 새로 그리면 즉시 <strong>저분자 기준(Ro5)</strong>으로 자동 전환됩니다.
             </div>
           </div>
 
@@ -658,6 +873,8 @@ export const App: React.FC = () => {
         {/* =============================================================== */}
         {activeTab === 'adme' && report && (
           <div>
+            {renderModalityStandardBar()}
+
             <div className="kpi-grid">
               <div className="kpi-card">
                 <div className="kpi-label">종합 ADME MPO ({TPP_SHORT_LABELS[tpp]})</div>
@@ -737,8 +954,8 @@ export const App: React.FC = () => {
               </div>
             </div>
 
-            {/* Dedicated Medium-Sized Drug (bRo5 / PROTAC / Cyclic Peptide / Macrocycle) Evaluation Card */}
-            {showBro5Details && (
+            {/* Dedicated Medium-Sized Drug (bRo5 / PROTAC / Cyclic Peptide / Macrocycle) Evaluation Card — shown ONLY when Medium-Sized standard is active */}
+            {bro5Mode && (
               <div className="bro5-panel">
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
                   <h3 style={{ margin: 0, fontSize: 15, display: 'flex', alignItems: 'center', gap: 6 }}>
@@ -752,14 +969,19 @@ export const App: React.FC = () => {
                         type="button"
                         className={`cat-chip ${tpp === preset ? 'selected' : ''}`}
                         style={{ padding: '4px 10px', fontSize: 11.5 }}
-                        onClick={() => {
-                          setTpp(preset);
-                          setSelectedCats([]);
-                        }}
+                        onClick={() => handleSelectExplicitTpp(preset)}
                       >
                         {TPP_SHORT_LABELS[preset]}
                       </button>
                     ))}
+                    <button
+                      type="button"
+                      className="cat-chip"
+                      style={{ padding: '4px 10px', fontSize: 11.5 }}
+                      onClick={() => handleSwitchModalityMode('small')}
+                    >
+                      💊 저분자 Ro5로 전환
+                    </button>
                   </div>
                 </div>
 
