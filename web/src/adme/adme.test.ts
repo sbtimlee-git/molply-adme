@@ -288,6 +288,103 @@ describe('MolPly-ADME Client-Side Web Engine', () => {
       expect(opt.totalGenerated).toBeGreaterThanOrEqual(8);
     }
   }, 20000);
+
+  it('protects linear peptide backbones from destructive linker replacement while offering safe amide NH editing', () => {
+    const linPep =
+      'CC(C)C[C@H](NC(=O)C)C(=O)N[C@@H](Cc1ccccc1)C(=O)N[C@@H](C(C)C)C(=O)N[C@@H](Cc2ccc(O)cc2)C(=O)N';
+    const geo = extractMolecule2DGeometry(linPep);
+
+    // Must NOT misclassify the 29-atom tetrapeptide backbone as a destructive '링커/브릿지'
+    expect(geo.autoRegions.some((r) => r.kind === 'linker')).toBe(false);
+    const amideChip = geo.autoRegions.find((r) => r.id === 'peptide_amide_nh');
+    expect(amideChip).toBeDefined();
+    expect(amideChip!.atoms.length).toBeGreaterThanOrEqual(4);
+
+    // Even if user manually drags across all non-ring backbone atoms, topology must protect the backbone via multi_region!
+    const nonRingAtoms = geo.atoms.filter((a) => !a.isRing).map((a) => a.idx);
+    const dragOpt = optimizeMoleculeWeb({
+      parentSmiles: linPep,
+      tpp: 'linear_peptide',
+      ph: 7.4,
+      selectedAtomIndices: nonRingAtoms,
+      selectionMode: 'modify',
+      sortMode: 'diverse',
+      topK: 20,
+    });
+    expect(dragOpt.regionTopology.kind).toBe('multi_region');
+    expect(dragOpt.totalGenerated).toBeGreaterThanOrEqual(8);
+    // Every generated analog must keep the tetrapeptide backbone intact (no backbone deletion!)
+    for (const c of dragOpt.allCandidates) {
+      expect(c.report.physchem.mw).toBeGreaterThan(520);
+      expect(c.report.physchem.amideBondCount).toBeGreaterThanOrEqual(3);
+    }
+  }, 15000);
+
+  it('recommends clinically appropriate prodrugs (phosphate, POM-phosphate, Valine PEPT1, ProTide, COOH esters) when ADME bottlenecks warrant conversion', () => {
+    const linPep =
+      'CC(C)C[C@H](NC(=O)C)C(=O)N[C@@H](Cc1ccccc1)C(=O)N[C@@H](C(C)C)C(=O)N[C@@H](Cc2ccc(O)cc2)C(=O)N';
+    const prednisolone = 'C[C@]12C=CC(=O)C=C1CC[C@@H]3[C@@H]2[C@@H](O)C[C@]4(C)[C@H]3CC[C@]4(O)C(=O)CO';
+    const ibuprofen = 'CC(C)Cc1ccc([C@H](C)C(=O)O)cc1';
+
+    // 1. Insoluble steroid alcohol -> Phosphate / POM-Phosphate / Valine / Hemisuccinate prodrugs with pH 7.4 -2 charge & LogS boost
+    const predOpt = optimizeMoleculeWeb({
+      parentSmiles: prednisolone,
+      parentName: 'Prednisolone',
+      tpp: 'oral',
+      ph: 7.4,
+      sortMode: 'diverse',
+      topK: 20,
+    });
+    const predProdrugs = rankAndFilterCandidates(predOpt.allCandidates, 'prodrug', 'mpo', 10);
+    expect(predProdrugs.length).toBeGreaterThanOrEqual(3);
+    const predPhos = predProdrugs.find((c) => c.ruleId === 'prodrug_aliph_oh_phosphate');
+    expect(predPhos).toBeDefined();
+    expect(predPhos!.report.physchem.netChargePh74).toBe(-2);
+    expect(predPhos!.deltaMetrics.LogS).toBeGreaterThan(1.0);
+
+    // 2. Linear Tetrapeptide (phenol OH + amide NH) -> Phenol phosphate & N-POM-phosphate prodrugs
+    const linOpt = optimizeMoleculeWeb({
+      parentSmiles: linPep,
+      parentName: 'LinearTetrapeptide',
+      tpp: 'linear_peptide',
+      ph: 7.4,
+      sortMode: 'diverse',
+      topK: 20,
+    });
+    const linProdrugs = rankAndFilterCandidates(linOpt.allCandidates, 'prodrug', 'mpo', 10);
+    expect(linProdrugs.some((c) => c.ruleId === 'prodrug_phenol_oh_phosphate')).toBe(true);
+    expect(linProdrugs.some((c) => c.ruleId === 'prodrug_amide_nh_pom_phosphate')).toBe(true);
+
+    // 3. Anionic carboxylic acid -> Ethyl / Isopropyl / POM ester prodrugs masking pH 7.4 negative charge
+    const ibuOpt = optimizeMoleculeWeb({
+      parentSmiles: ibuprofen,
+      parentName: '(S)-Ibuprofen',
+      tpp: 'cns',
+      ph: 7.4,
+      sortMode: 'diverse',
+      topK: 20,
+    });
+    const ibuProdrugs = rankAndFilterCandidates(ibuOpt.allCandidates, 'prodrug', 'mpo', 10);
+    expect(ibuProdrugs.some((c) => c.ruleId === 'prodrug_cooh_ethyl_ester')).toBe(true);
+    const etEster = ibuProdrugs.find((c) => c.ruleId === 'prodrug_cooh_ethyl_ester')!;
+    expect(etEster.report.physchem.netChargePh74).toBe(0);
+
+    // 4. Polar nucleoside alcohol (Acyclovir) -> Valacyclovir (L-Valine PEPT1) & neutral ProTide (q = 0)
+    const acyclovir = 'Nc1nc2c(ncn2COCCO)c(=O)[nH]1';
+    const acyOpt = optimizeMoleculeWeb({
+      parentSmiles: acyclovir,
+      parentName: 'Acyclovir',
+      tpp: 'oral',
+      ph: 7.4,
+      sortMode: 'diverse',
+      topK: 20,
+    });
+    const acyProdrugs = rankAndFilterCandidates(acyOpt.allCandidates, 'prodrug', 'mpo', 10);
+    expect(acyProdrugs.some((c) => c.ruleId === 'prodrug_oh_valine_ester')).toBe(true);
+    const protide = acyProdrugs.find((c) => c.ruleId === 'prodrug_oh_protide');
+    expect(protide).toBeDefined();
+    expect(protide!.report.physchem.netChargePh74).toBe(0);
+  }, 20000);
 });
 
 

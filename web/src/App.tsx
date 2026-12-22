@@ -222,6 +222,7 @@ const TPP_LABELS_EN: Record<TargetProfilePreset, string> = {
 const STRATEGY_LABELS_EN: Record<ModificationStrategyGroup, string> = {
   all: 'All Strategies',
   custom: 'Custom Drawn',
+  prodrug: '💊 Prodrug',
   polar: 'Polarity / LogS',
   metabolic: 'Metabolic Block',
   rigid_3d: 'Rigid / 3D Linker',
@@ -719,6 +720,7 @@ export const App: React.FC = () => {
     const counts: Record<ModificationStrategyGroup, number> = {
       all: mergedAllCandidates.length,
       custom: 0,
+      prodrug: 0,
       polar: 0,
       metabolic: 0,
       rigid_3d: 0,

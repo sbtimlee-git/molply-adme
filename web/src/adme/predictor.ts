@@ -171,12 +171,35 @@ function estimatePhysiologicalCharge(mol: OCL.Molecule, ph: number): { netCharge
     net += mol.getAtomCharge(i);
   }
 
-  // Acidic groups deprotonated at pH >= 5.5: carboxylic acids, tetrazoles, acylsulfonamides, sulfonic/phosphonic
+  // Acidic groups deprotonated at pH >= 5.5: carboxylic acids, tetrazoles, acylsulfonamides, sulfonic/phosphonic/phosphate
   if (ph >= 5.5) {
     const cooh = findSmartsMatches(mol, '[CX3](=O)[OX2H1]');
     const tetrazole = findSmartsMatches(mol, 'c1nnn[nH]1');
     const sulfAcid = findSmartsMatches(mol, 'S(=O)(=O)[OX2H1]');
     net -= cooh.length + tetrazole.length + sulfAcid.length;
+  }
+
+  // Phosphate / phosphonate groups (pKa1 ~ 1.5, pKa2 ~ 6.3)
+  if (ph >= 2.5) {
+    for (let i = 0; i < nAtoms; i++) {
+      if (mol.getAtomicNo(i) !== 15) continue;
+      let hasDoubleO = false;
+      let ohCount = 0;
+      for (let j = 0; j < mol.getConnAtoms(i); j++) {
+        const nb = mol.getConnAtom(i, j);
+        const b = mol.getConnBond(i, j);
+        if (mol.getAtomicNo(nb) === 8) {
+          if (mol.getBondOrder(b) === 2) hasDoubleO = true;
+          else if (mol.getConnAtoms(nb) === 1 && mol.getAtomCharge(nb) === 0) ohCount++;
+        }
+      }
+      if (hasDoubleO && ohCount >= 1) {
+        net -= 1;
+        if (ohCount >= 2 && ph >= 6.5) {
+          net -= 1;
+        }
+      }
+    }
   }
 
   // Basic aliphatic amines protonated at pH <= 8.2 (exclude amides, sulfonamides, anilines, nitro, aromatic N)
@@ -197,8 +220,8 @@ function estimatePhysiologicalCharge(mol: OCL.Molecule, ph: number): { netCharge
         isDeactivated = true; // aniline / arylamine
         break;
       }
-      if (nbNo === 6 || nbNo === 16) {
-        // Check if attached to C=O, C=N, S=O, C#N
+      if (nbNo === 6 || nbNo === 15 || nbNo === 16) {
+        // Check if attached to C=O, C=N, P=O (phosphoramidate), S=O, C#N
         const nbDeg = mol.getConnAtoms(nb);
         for (let k = 0; k < nbDeg; k++) {
           const b = mol.getConnBond(nb, k);
@@ -533,7 +556,8 @@ export function predictADME(
 
   // Delaney ESOL + OSIRIS consensus aqueous solubility
   const ap = heavy > 0 ? aromAtoms / heavy : 0;
-  const esolLogS = round(0.16 - 0.63 * clogp - 0.0062 * mw + 0.066 * rotb - 0.74 * ap + (netCharge !== 0 ? 0.45 : 0), 2);
+  const ionSolBoost = Math.abs(netCharge) >= 2 ? 1.25 : netCharge !== 0 ? 0.45 : 0;
+  const esolLogS = round(0.16 - 0.63 * clogp - 0.0062 * mw + 0.066 * rotb - 0.74 * ap + ionSolBoost, 2);
   const consensusLogS = round(0.55 * esolLogS + 0.45 * osirisLogS, 2);
 
   // Cached OSIRIS Druglikeness & Toxicity (skipped during fast batch screening to keep <50ms UI)
@@ -1046,14 +1070,22 @@ export function predictADME(
     });
   }
 
+  const hasOhHandle =
+    findSmartsMatches(mol, '[CX4][OX2H1]').length > 0 || findSmartsMatches(mol, '[c][OX2H1]').length > 0;
+  const hasCoohHandle = findSmartsMatches(mol, '[CX3](=O)[OX2H1]').length > 0;
+
   const logsLim = tpp === 'high_solubility' ? -3.0 : bro5Mode ? -5.0 : -4.0;
   if (consensusLogS < logsLim) {
+    const prodrugSolHint =
+      hasOhHandle || exposedAmideNH > 0
+        ? ' 또는 -OH/-NH 부위의 인산 에스터(-OPO3H2)·포스포노옥시메틸(-OCH2OPO3H2)·발린 에스터 프로드럭 전환을 검토하세요.'
+        : '';
     issues.push({
       bottleneckKey: 'solubility',
       severity: consensusLogS < logsLim - 1.2 ? 'fail' : 'warn',
       title: `수용해도 부족 (LogS = ${consensusLogS.toFixed(2)}, 기준 ≥ ${logsLim})`,
       detail: `예측 수용해도가 기준(${logsLim}) 미만이며 방향족 고리(${aromaticRings}개)·낮은 Fsp3(${fsp3})가 용해도를 저하시킵니다.`,
-      recommendation: '메틸설폰(-SO2Me), 옥세탄, 모르폴린, 피페라진/스피로 등 3D 가용화 바이오아이소스터를 도입하세요.',
+      recommendation: `메틸설폰(-SO2Me), 옥세탄, 모르폴린, 피페라진/스피로 등 3D 가용화 바이오아이소스터를 도입하세요.${prodrugSolHint}`,
       atomIndices: [],
     });
   }
@@ -1157,6 +1189,11 @@ export function predictADME(
       : 130;
 
   if (tpsa > tpsaLim || caco2 < (bro5Mode ? -5.8 : -5.3)) {
+    const prodrugPermHint = hasCoohHandle
+      ? ' 카복실산(-COOH)을 에틸/이소프로필/POM 에스터 프로드럭으로 마스킹하면 장 흡수율을 크게 높일 수 있습니다.'
+      : hasOhHandle
+      ? ' -OH 부위를 에스터·발린(PEPT1)·ProTide 포스포르아미데이트 프로드럭으로 전환하는 전략도 유리합니다.'
+      : '';
     issues.push({
       bottleneckKey: 'permeability',
       severity: tpsa > tpsaLim + 25 || caco2 < (bro5Mode ? -6.2 : -5.7) ? 'fail' : 'warn',
@@ -1164,9 +1201,11 @@ export function predictADME(
       detail: bro5Mode
         ? `${modalityRuleName} 권장 TPSA(${tpsaLim} Å²) 초과 또는 과다한 HBD로 수동 막 투과도가 제한됩니다.`
         : '높은 극성 표면적(TPSA) 또는 과도한 HBD로 수동 막 투과도가 감소할 수 있습니다.',
-      recommendation: bro5Mode
-        ? '아마이드 N-메틸화(NH→N-Me), 불필요한 카보닐/에테르 산소 축소, OH→OMe/F 마스킹을 권장합니다.'
-        : '카복실산→테트라졸/아마이드 치환, OH→OMe/F 또는 NH→N-Me 마스킹을 권장합니다.',
+      recommendation: `${
+        bro5Mode
+          ? '아마이드 N-메틸화(NH→N-Me), 불필요한 카보닐/에테르 산소 축소, OH→OMe/F 마스킹을 권장합니다.'
+          : '카복실산→테트라졸/아마이드 치환, OH→OMe/F 또는 NH→N-Me 마스킹을 권장합니다.'
+      }${prodrugPermHint}`,
       atomIndices: exposedAmideNAtoms,
     });
   }

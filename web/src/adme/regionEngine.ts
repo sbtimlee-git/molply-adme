@@ -1,5 +1,5 @@
 import * as OCL from 'openchemlib';
-import { findLargestFundamentalRing, standardizeMolecule } from './predictor';
+import { findLargestFundamentalRing, findSmartsMatches, standardizeMolecule } from './predictor';
 import { BottleneckKey, MMPEvidence, ModificationStrategyGroup, RegionTopology } from './types';
 
 export interface Atom2D {
@@ -93,8 +93,92 @@ function classifySmallRingName(mol: OCL.Molecule, ringAtoms: number[], isAromati
 }
 
 /**
+ * Guard against misclassifying a major molecular scaffold or linear peptide backbone
+ * (e.g. a tetrapeptide connecting Phe and Tyr aromatic side chains) as a disposable 2-point linker.
+ */
+function isBackboneRatherThanLinker(
+  mol: OCL.Molecule,
+  regionAtoms: number[],
+  anchorAtoms: number[]
+): boolean {
+  const totalAtoms = mol.getAllAtoms();
+  if (regionAtoms.length === 0) return false;
+  // Never treat >48% of the entire molecule (or >22 heavy atoms) as a replaceable bridge
+  if (regionAtoms.length > Math.floor(totalAtoms * 0.48) || regionAtoms.length > 22) {
+    return true;
+  }
+
+  const regionSet = new Set(regionAtoms);
+  // Count alpha-amino-acid / peptidomimetic backbone amide motifs (N-C(sp3)-C(=O)-N) inside the region
+  const pepMatches = findSmartsMatches(mol, '[#7][CX4]C(=O)[#7]');
+  const pepCarbonylsInRegion = new Set<number>();
+  for (const m of pepMatches) {
+    if (m.length >= 4 && regionSet.has(m[1]) && regionSet.has(m[2])) {
+      pepCarbonylsInRegion.add(m[2]);
+    }
+  }
+  if (pepCarbonylsInRegion.size >= 2) {
+    return true;
+  }
+
+  // Check bridge linearity: a true linker connects its 2 external anchors predominantly along a direct chain,
+  // whereas a multi-residue branched backbone has long pendant side chains/caps hanging off the path.
+  if (anchorAtoms.length === 2) {
+    const startNodes: number[] = [];
+    const endSet = new Set<number>();
+    for (const u of regionAtoms) {
+      for (let k = 0; k < mol.getConnAtoms(u); k++) {
+        const nb = mol.getConnAtom(u, k);
+        if (nb === anchorAtoms[0]) startNodes.push(u);
+        if (nb === anchorAtoms[1]) endSet.add(u);
+      }
+    }
+    if (startNodes.length > 0 && endSet.size > 0) {
+      const dist = new Map<number, number>();
+      const q: number[] = [];
+      for (const s of startNodes) {
+        dist.set(s, 1);
+        q.push(s);
+      }
+      let shortestPathAtoms = regionAtoms.length;
+      let head = 0;
+      while (head < q.length) {
+        const cur = q[head++];
+        const d = dist.get(cur)!;
+        if (endSet.has(cur)) {
+          shortestPathAtoms = d;
+          break;
+        }
+        for (let k = 0; k < mol.getConnAtoms(cur); k++) {
+          const nb = mol.getConnAtom(cur, k);
+          if (regionSet.has(nb) && !dist.has(nb)) {
+            dist.set(nb, d + 1);
+            q.push(nb);
+          }
+        }
+      }
+
+      // Exclude pendant carbonyl =O atoms when computing chain linearity
+      let nonCarbonylCount = 0;
+      for (const u of regionAtoms) {
+        if (mol.getAtomicNo(u) === 8 && mol.getConnAtoms(u) === 1 && mol.getBondOrder(mol.getConnBond(u, 0)) === 2) {
+          continue;
+        }
+        nonCarbonylCount++;
+      }
+      if (nonCarbonylCount >= 6 && shortestPathAtoms / nonCarbonylCount < 0.58) {
+        return true;
+      }
+    }
+  }
+
+  return false;
+}
+
+/**
  * Find the longest acyclic 2-attachment chain (linker/bridge) connecting two ring systems.
- * Especially helpful for PROTAC linkers and bis-aryl drug scaffolds.
+ * Especially helpful for PROTAC linkers and bis-aryl drug scaffolds, while strictly excluding
+ * linear peptide backbones and branched core scaffolds.
  */
 export function findBestLinkerRegion(mol: OCL.Molecule): number[] {
   const n = mol.getAllAtoms();
@@ -102,7 +186,6 @@ export function findBestLinkerRegion(mol: OCL.Molecule): number[] {
   const { macrocycleAtoms } = findLargestFundamentalRing(mol);
   const macroSet = new Set(macrocycleAtoms);
 
-  // Non-ring heavy atoms with degree >= 2 (excluding pendant carbonyl O, methyls, halogens)
   const isRingLike = (i: number) => mol.isRingAtom(i) || macroSet.has(i);
   const visited = new Set<number>();
   let bestChain: number[] = [];
@@ -139,7 +222,10 @@ export function findBestLinkerRegion(mol: OCL.Molecule): number[] {
     }
 
     if (ringAnchors.size === 2 && comp.length > bestChain.length) {
-      bestChain = comp;
+      const anchors = Array.from(ringAnchors).sort((a, b) => a - b);
+      if (!isBackboneRatherThanLinker(mol, comp, anchors)) {
+        bestChain = comp;
+      }
     }
   }
 
@@ -250,6 +336,20 @@ export function extractMolecule2DGeometry(smiles: string): Molecule2DGeometry {
       kind: 'linker',
       atoms: bestLinker,
     });
+  } else if (largestRingSize < 12) {
+    // For linear peptides / peptidomimetics without a disposable linker, offer safe backbone-preserving amide NH editing
+    const amideNHMatches = findSmartsMatches(mol, '[#6](=O)[NH1][#6]');
+    const exposedAmideNs = Array.from(new Set(amideNHMatches.map((m) => m[2]).filter((idx) => idx !== undefined))).sort(
+      (a, b) => a - b
+    );
+    if (exposedAmideNs.length >= 2) {
+      autoRegions.unshift({
+        id: 'peptide_amide_nh',
+        label: `🧬 펩타이드 아마이드 NH (${exposedAmideNs.length})`,
+        kind: 'substituent',
+        atoms: exposedAmideNs,
+      });
+    }
   }
 
   // Detect notable terminal substituents (degree-1 groups like t-Bu, OMe, NO2, COOH)
@@ -413,6 +513,15 @@ export function analyzeRegionTopology(mol: OCL.Molecule, selectedAtoms: number[]
   }
 
   if (cutBonds.length === 2 && anchorAtoms.length === 2 && cutBonds[0].bondOrder === 1 && cutBonds[1].bondOrder === 1) {
+    if (isBackboneRatherThanLinker(mol, clean, anchorAtoms)) {
+      return {
+        kind: 'multi_region',
+        selectedAtoms: clean,
+        anchorAtoms,
+        cutBonds,
+        summaryKo: `🧬 주요 골격 보존 편집 영역 (${clean.length}원자 · 펩타이드/코어 골격 보호) → 골격을 삭제하지 않고 내부 아마이드 N-Me · HBD 마스킹 · 불소화 · 프로드럭 변형 추천`,
+      };
+    }
     return {
       kind: 'linker_bridge',
       selectedAtoms: clean,
@@ -1193,6 +1302,8 @@ const NH_DECORATION_LIBRARY: SinglePointTemplate[] = [
   { id: 'nh_cpr', label: 'N-사이클로프로필', fragSmiles: '[U]C1CC1', category: 'hbd_masking', strategyTag: '3D HBD 차폐', strategyGroup: 'rigid_3d', rationale: '콤팩트하고 대사에 강한 3D 고리로 N-H를 차폐합니다.' },
   { id: 'nh_ch2ch2oh', label: 'N-하이드록시에틸 (-CH2CH2OH)', fragSmiles: '[U]CCO', category: 'solubility', strategyTag: '가용화 측쇄 도입', strategyGroup: 'polar', rationale: '용매 노출 부위 N에 극성 하이드록시에틸 꼬리를 도입해 수용해도를 높입니다.' },
   { id: 'nh_ch2ch2ome', label: 'N-메톡시에틸 (-CH2CH2OMe)', fragSmiles: '[U]CCOC', category: 'permeability', strategyTag: 'HBD 없는 극성 측쇄', strategyGroup: 'permeability', rationale: 'HBD를 없애면서 수용해도와 투과도 균형을 맞추는 에테르 측쇄입니다.' },
+  { id: 'nh_pom_phosphate', label: '[프로드럭] N-포스포노옥시메틸 (-CH2OPO3H2)', fragSmiles: '[U]COP(=O)(O)O', category: 'solubility', strategyTag: '프로드럭 · ALP 효소 활성화', strategyGroup: 'prodrug', rationale: 'Fosphenytoin/Fostemsavir 전략: 아마이드/아민 NH에 인산옥시메틸기를 도입해 수용해도를 극대화하며, 체내 ALP 효소가 절단해 원 약물을 신속 방출합니다.' },
+  { id: 'nh_carbamate', label: '[프로드럭] N-에톡시카보닐 카바메이트 (-COOEt)', fragSmiles: '[U]C(=O)OCC', category: 'permeability', strategyTag: '프로드럭 · 에스터라제 활성화', strategyGroup: 'prodrug', rationale: 'Capecitabine/Dabigatran 전략: 염기성 아민/NH를 카바메이트 프로드럭으로 마스킹해 hERG·초회통과 대사를 완화하고 장 흡수율을 개선합니다.' },
 ];
 
 function addUnique(
@@ -1396,11 +1507,44 @@ export function generateRegionCandidates(
       // Single-bonded terminal atom (e.g. -Cl, -CH3, -OH, -NH2, -F):
       // First offer H-decoration if it's -OH or -NH2 (e.g. OH -> OMe, NH2 -> NHAc)
       if (an === 8 && impH > 0) {
-        for (const t of [
-          { id: 'oh_ome', label: 'O-메틸화 (-OH → -OMe)', frag: '[U]C', cat: 'permeability' as BottleneckKey, tag: 'HBD 마스킹', grp: 'permeability' as const, rat: '하이드록실 HBD를 메틸화해 막/BBB 투과도를 높이고 포합 대사를 차단합니다.' },
-          { id: 'oh_ochf2', label: 'O-디플루오로메틸 (-OCHF2)', frag: '[U]C(F)F', cat: 'metabolism' as BottleneckKey, tag: 'HBD 제거+대사차단', grp: 'metabolic' as const, rat: 'OH를 OCHF2로 차폐해 글루쿠론산 포합과 O-탈메틸화를 동시에 방지합니다.' },
-          { id: 'oh_oxet', label: 'O-옥세탄 에테르', frag: '[U]C1COC1', cat: 'solubility' as BottleneckKey, tag: '3D 에테르 전환', grp: 'rigid_3d' as const, rat: 'OH를 극성 3D 옥세탄 에테르로 전환해 수용해도와 투과도를 개선합니다.' },
-        ]) {
+        // Detect whether this -OH belongs to a carboxylic acid (-C(=O)OH)
+        let isCarboxylicOh = false;
+        if (parentMol.getAtomicNo(cut.extAtom) === 6) {
+          for (let k = 0; k < parentMol.getConnAtoms(cut.extAtom); k++) {
+            const nb = parentMol.getConnAtom(cut.extAtom, k);
+            const b = parentMol.getConnBond(cut.extAtom, k);
+            if (nb !== idx && parentMol.getAtomicNo(nb) === 8 && parentMol.getBondOrder(b) === 2) {
+              isCarboxylicOh = true;
+              break;
+            }
+          }
+        }
+        const ohDecorations: Array<{
+          id: string;
+          label: string;
+          frag: string;
+          cat: BottleneckKey;
+          tag: string;
+          grp: Exclude<ModificationStrategyGroup, 'all'>;
+          rat: string;
+        }> = isCarboxylicOh
+          ? [
+              { id: 'cooh_et_pd', label: '[프로드럭] 에틸 에스터 (-COOEt)', frag: '[U]CC', cat: 'permeability', tag: '프로드럭 · CES 활성화', grp: 'prodrug', rat: 'Enalapril/Oseltamivir 전략: pH 7.4 카복실산 음전하를 에틸 에스터로 마스킹해 경구/막 투과도를 크게 높이며, 간 에스터라제(CES)가 활성 모체로 방출합니다.' },
+              { id: 'cooh_ipr_pd', label: '[프로드럭] 이소프로필 에스터 (-COOiPr)', frag: '[U]C(C)C', cat: 'permeability', tag: '프로드럭 · CES 활성화', grp: 'prodrug', rat: '장내 조기 가수분해를 줄이면서 지용성 막 투과도를 높이는 분지형 에스터 프로드럭입니다.' },
+              { id: 'cooh_pom_pd', label: '[프로드럭] POM 에스터 (-COOCH2OCOtBu)', frag: '[U]COC(=O)C(C)(C)C', cat: 'permeability', tag: '프로드럭 · 이중 에스터', grp: 'prodrug', rat: 'Pivampicillin 전략: 입체 장애가 큰 카복실산도 에스터라제로 신속히 모체 산을 방출하는 고투과 POM 프로드럭입니다.' },
+              { id: 'oh_ome', label: '메틸 에스터 (-COOMe)', frag: '[U]C', cat: 'permeability', tag: '음이온 중화', grp: 'permeability', rat: '카복실산 음이온을 중화해 막/BBB 투과도를 높입니다.' },
+            ]
+          : [
+              { id: 'oh_phosphate_pd', label: '[프로드럭] 인산 에스터 (-OPO3H2)', frag: '[U]P(=O)(O)O', cat: 'solubility', tag: '프로드럭 · ALP 효소 활성화', grp: 'prodrug', rat: 'Fosamprenavir/Prednisolone phosphate 전략: -OH를 인산 모노에스터(pH 7.4 이가음이온)로 전환해 수용해도를 극대화하며, 장/혈장 ALP 효소가 즉시 활성 약물을 방출합니다.' },
+              { id: 'oh_pom_phos_pd', label: '[프로드럭] 포스포노옥시메틸 (-OCH2OPO3H2)', frag: '[U]COP(=O)(O)O', cat: 'solubility', tag: '프로드럭 · ALP 효소 활성화', grp: 'prodrug', rat: 'Fosfluconazole/Fospropofol 전략: 입체장애 알코올·페놀에도 -CH2- 스페이서를 통해 ALP 효소 절단과 수용해도 극대화를 달성합니다.' },
+              { id: 'oh_valine_pd', label: '[프로드럭] L-발린 에스터 (PEPT1 수송체)', frag: '[U]C(=O)[C@H](N)C(C)C', cat: 'permeability', tag: '프로드럭 · PEPT1 능동수송', grp: 'prodrug', rat: 'Valacyclovir 전략: 장내 PEPT1 펩타이드 수송체를 활용해 경구 생체이용률과 수용해도를 동시에 향상시키며 에스터라제로 원 약물을 방출합니다.' },
+              { id: 'oh_protide_pd', label: '[프로드럭] ProTide 포스포르아미데이트', frag: '[U]P(=O)(Oc1ccccc1)N[C@H](C)C(=O)OC(C)C', cat: 'permeability', tag: '프로드럭 · 세포내 활성화', grp: 'prodrug', rat: 'Sofosbuvir/Remdesivir(McGuigan ProTide) 전략: 중성 지용성 인산 전구체로 세포막을 통과한 뒤 세포내 CES1/HINT1으로 활성 일인산체를 직접 전달합니다.' },
+              { id: 'oh_isobut_pd', label: '[프로드럭] 이소부티릴 에스터 (-OC(=O)iPr)', frag: '[U]C(=O)C(C)C', cat: 'permeability', tag: '프로드럭 · HBD/포합 마스킹', grp: 'prodrug', rat: 'Molnupiravir 전략: -OH의 HBD와 Phase II 포합 대사를 일시 마스킹해 경구 막 투과도를 높인 뒤 에스터라제로 활성형을 방출합니다.' },
+              { id: 'oh_ome', label: 'O-메틸화 (-OH → -OMe)', frag: '[U]C', cat: 'permeability', tag: 'HBD 마스킹', grp: 'permeability', rat: '하이드록실 HBD를 메틸화해 막/BBB 투과도를 높이고 포합 대사를 차단합니다.' },
+              { id: 'oh_ochf2', label: 'O-디플루오로메틸 (-OCHF2)', frag: '[U]C(F)F', cat: 'metabolism', tag: 'HBD 제거+대사차단', grp: 'metabolic', rat: 'OH를 OCHF2로 차폐해 글루쿠론산 포합과 O-탈메틸화를 동시에 방지합니다.' },
+              { id: 'oh_oxet', label: 'O-옥세탄 에테르', frag: '[U]C1COC1', cat: 'solubility', tag: '3D 에테르 전환', grp: 'rigid_3d', rat: 'OH를 극성 3D 옥세탄 에테르로 전환해 수용해도와 투과도를 개선합니다.' },
+            ];
+        for (const t of ohDecorations) {
           addUnique(out, seen, parentCanon, {
             smiles: decorateAtom(parentMol, idx, t.frag),
             ruleId: `site_${t.id}`,
@@ -1928,7 +2072,7 @@ export function generateRegionCandidates(
   );
 
   for (const aIdx of nhAtoms.slice(0, 4)) {
-    for (const nhId of ['nh_me', 'nh_ch2cf3', 'nh_ac', 'nh_oxetane']) {
+    for (const nhId of ['nh_me', 'nh_ch2cf3', 'nh_ac', 'nh_oxetane', 'nh_pom_phosphate']) {
       const nh = NH_DECORATION_LIBRARY.find((t) => t.id === nhId);
       if (nh) {
         addUnique(out, seen, parentCanon, {
@@ -1956,6 +2100,16 @@ export function generateRegionCandidates(
   }
 
   for (const aIdx of ohAtoms.slice(0, 3)) {
+    addUnique(out, seen, parentCanon, {
+      smiles: decorateAtom(parentMol, aIdx, '[U]P(=O)(O)O'),
+      ruleId: `mreg_oh_phosphate_${aIdx}`,
+      ruleName: `[영역 내 #${aIdx + 1}] [프로드럭] 인산 에스터 (-OPO3H2)`,
+      category: 'solubility',
+      strategyTag: '프로드럭 · ALP 효소 활성화',
+      strategyGroup: 'prodrug',
+      sourceEngine: 'Site-RGroup',
+      rationale: '선택 영역의 -OH를 인산 에스터 프로드럭으로 전환해 수용해도를 크게 높이고 체내 ALP 효소로 활성형을 방출합니다.',
+    });
     addUnique(out, seen, parentCanon, {
       smiles: decorateAtom(parentMol, aIdx, '[U]C'),
       ruleId: `mreg_oh_ome_${aIdx}`,
