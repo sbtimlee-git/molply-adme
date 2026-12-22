@@ -24,6 +24,7 @@ interface MolPlyEmbedProps {
   initialName?: string;
   smilesDraft: string;
   onSmilesDraftChange: (smiles: string) => void;
+  onApplySmiles: () => void;
   onRunAnalysis: () => void;
   onLiveChange: (payload: MolPlyPayload) => void;
   onExport: (payload: MolPlyPayload) => void;
@@ -48,6 +49,7 @@ export const MolPlyEmbed = React.forwardRef<MolPlyEmbedHandle, MolPlyEmbedProps>
       initialName,
       smilesDraft,
       onSmilesDraftChange,
+      onApplySmiles,
       onRunAnalysis,
       onLiveChange,
       onExport,
@@ -273,24 +275,32 @@ export const MolPlyEmbed = React.forwardRef<MolPlyEmbedHandle, MolPlyEmbedProps>
           </div>
         </div>
 
-        {/* Subbar: Active SMILES Sync Input */}
+        {/* Subbar: Single Active SMILES Sync & Direct Input */}
         <div className="mp-card-subbar">
           <span style={{ fontWeight: 700, color: '#334155', whiteSpace: 'nowrap' }}>SMILES:</span>
           <input
             className="mp-input mono"
-            style={{ flex: '1 1 320px', minWidth: 180, padding: '4px 8px', fontSize: 11.5 }}
+            style={{ flex: '1 1 300px', minWidth: 180, padding: '4px 8px', fontSize: 11.5 }}
             value={smilesDraft}
             onChange={(e) => onSmilesDraftChange(e.target.value)}
             onKeyDown={(e) => {
-              if (e.key === 'Enter') onRunAnalysis();
+              if (e.key === 'Enter') onApplySmiles();
             }}
-            placeholder={isEn ? 'Type or paste SMILES and press Enter...' : 'SMILES 입력 후 Enter 또는 캔버스에서 직접 그리기...'}
+            placeholder={isEn ? 'Type or paste SMILES and press Enter...' : 'SMILES 직접 입력 후 Enter 또는 캔버스에서 그리기...'}
             aria-label={isEn ? 'Active SMILES input' : '현재 활성 SMILES'}
           />
+          <button
+            type="button"
+            className="mp-btn mp-btn-sm"
+            onClick={onApplySmiles}
+            title={isEn ? 'Load typed SMILES into canvas' : '입력한 SMILES를 캔버스에 반영'}
+          >
+            {isEn ? 'Load' : '반영'}
+          </button>
           <span style={{ fontSize: 11, color: '#64748b' }}>
             {isEn
-              ? 'Tip: Drawings sync live with ADME · Auto-centers when returning to this tab'
-              : '팁: 캔버스 편집 시 실시간 동기화 · 탭 복귀 시 분자 자동 중앙 정렬'}
+              ? 'Tip: Drawings sync live · Auto-centers on tab return'
+              : '팁: 캔버스 편집 시 실시간 동기화 · 탭 복귀 시 자동 중앙 정렬'}
           </span>
         </div>
 

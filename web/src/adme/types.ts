@@ -30,6 +30,7 @@ export type RegionSelectionMode = 'modify' | 'lock';
 
 export type ModificationStrategyGroup =
   | 'all'
+  | 'custom'
   | 'polar'
   | 'metabolic'
   | 'rigid_3d'
@@ -164,7 +165,7 @@ export interface ModificationCandidate {
   strategyTag: string;
   strategyGroup: Exclude<ModificationStrategyGroup, 'all'>;
   rationale: string;
-  sourceEngine: 'SMARTS' | 'MMP-Empirical' | 'Site-RGroup' | 'Region-Replace' | 'Linker-Hop';
+  sourceEngine: 'SMARTS' | 'MMP-Empirical' | 'Site-RGroup' | 'Region-Replace' | 'Linker-Hop' | 'Custom-User';
   mmpEvidence?: MMPEvidence;
   report: ADMEReport;
   deltaMpo: number;
@@ -218,6 +219,7 @@ export const BOTTLENECK_LABELS: Record<BottleneckKey, string> = {
 
 export const STRATEGY_GROUP_LABELS: Record<ModificationStrategyGroup, string> = {
   all: '전체 (다양성 균형)',
+  custom: '✏️ 직접 설계',
   polar: '💧 극성 / 수용해도',
   metabolic: '🛡️ 대사 차단 / 불소화',
   rigid_3d: '🧬 3D / 스피로 / 강직화',

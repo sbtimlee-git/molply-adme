@@ -612,8 +612,79 @@ const DIVERSITY_GROUP_ORDER: Array<Exclude<ModificationStrategyGroup, 'all'>> = 
   'simplify',
 ];
 
+export function buildCustomModificationCandidate(options: {
+  parent: ADMEReport;
+  smiles: string;
+  name: string;
+  rationale?: string;
+  tpp: TargetProfilePreset;
+  ph: number;
+  customId: string;
+}): ModificationCandidate {
+  const { parent, smiles, name, rationale, tpp, ph, customId } = options;
+  const bro5 = isBro5Preset(tpp) || parent.physchem.mw > 500;
+  const rep = predictADME(smiles, name, tpp, ph, { skipOsirisTox: true });
+
+  const deltaMpo = Math.round((rep.mpoScore - parent.mpoScore) * 10) / 10;
+  const deltaMetrics: Record<string, number> = {
+    MPO: deltaMpo,
+    cLogP: Math.round((rep.physchem.clogp - parent.physchem.clogp) * 100) / 100,
+    LogS: Math.round((rep.endpoints.solubility_logs.value - parent.endpoints.solubility_logs.value) * 100) / 100,
+    TPSA: Math.round((rep.physchem.tpsa - parent.physchem.tpsa) * 10) / 10,
+    HBD: rep.physchem.hbd - parent.physchem.hbd,
+    RotB: rep.physchem.rotatableBonds - parent.physchem.rotatableBonds,
+    MPS: Math.round((rep.physchem.abbvieMps - parent.physchem.abbvieMps) * 10) / 10,
+    CYP3A4: Math.round((rep.endpoints.cyp3a4_inh.value - parent.endpoints.cyp3a4_inh.value) * 1000) / 1000,
+    CYP2D6: Math.round((rep.endpoints.cyp2d6_inh.value - parent.endpoints.cyp2d6_inh.value) * 1000) / 1000,
+    hERG: Math.round((rep.endpoints.herg.value - parent.endpoints.herg.value) * 1000) / 1000,
+    SA: Math.round((rep.physchem.saScore - parent.physchem.saScore) * 100) / 100,
+  };
+
+  const improvedTags: string[] = [];
+  const tradeoffTags: string[] = [];
+  if (deltaMetrics.LogS >= 0.3) improvedTags.push(`용해도 ↑ (+${deltaMetrics.LogS.toFixed(2)})`);
+  else if (deltaMetrics.LogS <= -0.45) tradeoffTags.push(`용해도 ↓ (${deltaMetrics.LogS.toFixed(2)})`);
+  if (deltaMetrics.cLogP <= -0.35 && parent.physchem.clogp > (bro5 ? 4.2 : 2.8))
+    improvedTags.push(`cLogP ↓ (${deltaMetrics.cLogP.toFixed(2)})`);
+  if (deltaMetrics.hERG <= -0.05) improvedTags.push(`hERG ↓ (${deltaMetrics.hERG.toFixed(2)})`);
+  else if (deltaMetrics.hERG >= 0.08) tradeoffTags.push(`hERG ↑ (+${deltaMetrics.hERG.toFixed(2)})`);
+  if (deltaMetrics.CYP2D6 <= -0.06) improvedTags.push(`CYP2D6 ↓ (${deltaMetrics.CYP2D6.toFixed(2)})`);
+  if (deltaMetrics.CYP3A4 <= -0.05) improvedTags.push(`CYP3A4 ↓ (${deltaMetrics.CYP3A4.toFixed(2)})`);
+  if (deltaMetrics.RotB <= -2) improvedTags.push(`강직화 RotB ${deltaMetrics.RotB}`);
+  else if (bro5 && deltaMetrics.RotB >= 3) tradeoffTags.push(`유연성 ↑ (RotB +${deltaMetrics.RotB})`);
+  if (bro5 && deltaMetrics.MPS <= -1.5) improvedTags.push(`AbbVie MPS ${deltaMetrics.MPS.toFixed(1)}`);
+  if (deltaMetrics.HBD <= -1) improvedTags.push(`HBD 마스킹 (${deltaMetrics.HBD})`);
+  else if (bro5 && deltaMetrics.HBD >= 2) tradeoffTags.push(`HBD ↑ (+${deltaMetrics.HBD})`);
+  if (deltaMetrics.TPSA <= -12 && (bro5 || tpp === 'cns'))
+    improvedTags.push(`TPSA ${deltaMetrics.TPSA.toFixed(0)} Å²`);
+
+  const pAlerts = parent.physchem.alerts.filter((a) => a.catalog === 'PAINS' || a.catalog === 'BRENK').length;
+  const cAlerts = rep.physchem.alerts.filter((a) => a.catalog === 'PAINS' || a.catalog === 'BRENK').length;
+  if (cAlerts < pAlerts) improvedTags.push('구조경고 해소');
+
+  return {
+    rank: 0,
+    name,
+    smiles: rep.smiles,
+    ruleId: customId,
+    ruleName: name,
+    category: 'lipophilicity',
+    strategyTag: '직접 설계',
+    strategyGroup: 'custom',
+    rationale: rationale?.trim() || '사용자가 MolPly 2D 에디터에서 직접 그려 추가한 맞춤형 구조 변형 후보입니다.',
+    sourceEngine: 'Custom-User',
+    report: rep,
+    deltaMpo,
+    deltaMetrics,
+    improvedTags,
+    tradeoffTags,
+    similarityToParent: computeSimilarity(parent.smiles, rep.smiles),
+  };
+}
+
 /**
  * Filter by strategy group and rank either by diversity-balanced round-robin or specific ADME objective.
+ * User-drawn custom candidates are pinned cleanly at the front when visible.
  */
 export function rankAndFilterCandidates(
   allCandidates: ModificationCandidate[],
@@ -626,26 +697,29 @@ export function rankAndFilterCandidates(
       ? [...allCandidates]
       : allCandidates.filter((c) => c.strategyGroup === strategyFilter);
 
+  const customPool = pool.filter((c) => c.sourceEngine === 'Custom-User');
+  const autoPool = pool.filter((c) => c.sourceEngine !== 'Custom-User');
+
   const byMpo = (a: ModificationCandidate, b: ModificationCandidate) => {
     if (b.report.mpoScore !== a.report.mpoScore) return b.report.mpoScore - a.report.mpoScore;
     return a.report.physchem.saScore - b.report.physchem.saScore;
   };
 
-  let ordered: ModificationCandidate[];
+  let orderedAuto: ModificationCandidate[];
   if (sortMode === 'solubility') {
-    ordered = [...pool].sort(
+    orderedAuto = [...autoPool].sort(
       (a, b) =>
         b.report.endpoints.solubility_logs.value - a.report.endpoints.solubility_logs.value || byMpo(a, b)
     );
   } else if (sortMode === 'permeability') {
-    ordered = [...pool].sort(
+    orderedAuto = [...autoPool].sort(
       (a, b) =>
         a.report.physchem.hbd - b.report.physchem.hbd ||
         b.report.endpoints.caco2.value - a.report.endpoints.caco2.value ||
         byMpo(a, b)
     );
   } else if (sortMode === 'rigid') {
-    ordered = [...pool].sort(
+    orderedAuto = [...autoPool].sort(
       (a, b) =>
         a.report.physchem.abbvieMps - b.report.physchem.abbvieMps ||
         a.report.physchem.rotatableBonds - b.report.physchem.rotatableBonds ||
@@ -655,29 +729,30 @@ export function rankAndFilterCandidates(
     // Diversity-balanced round-robin across the 6 medicinal chemistry strategy families
     const buckets = new Map<Exclude<ModificationStrategyGroup, 'all'>, ModificationCandidate[]>();
     for (const g of DIVERSITY_GROUP_ORDER) buckets.set(g, []);
-    for (const c of [...pool].sort(byMpo)) {
+    for (const c of [...autoPool].sort(byMpo)) {
       buckets.get(c.strategyGroup)?.push(c);
     }
-    ordered = [];
+    orderedAuto = [];
     let added = true;
     let roundIdx = 0;
-    while (added && ordered.length < topK) {
+    while (added && orderedAuto.length < topK) {
       added = false;
       for (const g of DIVERSITY_GROUP_ORDER) {
         const list = buckets.get(g)!;
         if (roundIdx < list.length) {
-          ordered.push(list[roundIdx]);
+          orderedAuto.push(list[roundIdx]);
           added = true;
-          if (ordered.length >= topK) break;
+          if (orderedAuto.length >= topK) break;
         }
       }
       roundIdx++;
     }
   } else {
-    ordered = [...pool].sort(byMpo);
+    orderedAuto = [...autoPool].sort(byMpo);
   }
 
-  return ordered.slice(0, topK).map((c, idx) => ({ ...c, rank: idx + 1 }));
+  const combined = [...customPool, ...orderedAuto.slice(0, topK)];
+  return combined.map((c, idx) => ({ ...c, rank: idx + 1 }));
 }
 
 export function optimizeMoleculeWeb(options: {

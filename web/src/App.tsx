@@ -13,10 +13,13 @@ import {
   FileUp,
   Layers,
   Lock,
-  Play,
+  Pencil,
+  Plus,
   SlidersHorizontal,
   Sparkles,
+  Trash2,
   Upload,
+  X,
 } from 'lucide-react';
 import {
   detectAutoModalityPreset,
@@ -28,6 +31,7 @@ import {
   standardizeMolecule,
 } from './adme/predictor';
 import {
+  buildCustomModificationCandidate,
   exportCandidatesToCsv,
   exportCandidatesToSdf,
   optimizeMoleculeWeb,
@@ -40,6 +44,7 @@ import {
   CandidateSortMode,
   MEDIUM_MOLECULE_PRESETS,
   ModalityStandardMode,
+  ModificationCandidate,
   ModificationStrategyGroup,
   OptimizationResult,
   RegionSelectionMode,
@@ -50,6 +55,7 @@ import {
   TargetProfilePreset,
   isBro5Preset,
 } from './adme/types';
+import { CustomModModal } from './components/CustomModModal';
 import {
   DEFAULT_MOLPLY_URL,
   MolPlyEmbed,
@@ -191,6 +197,7 @@ const TPP_LABELS_EN: Record<TargetProfilePreset, string> = {
 
 const STRATEGY_LABELS_EN: Record<ModificationStrategyGroup, string> = {
   all: 'All Strategies',
+  custom: 'Custom Drawn',
   polar: 'Polarity / LogS',
   metabolic: 'Metabolic Block',
   rigid_3d: 'Rigid / 3D Linker',
@@ -198,6 +205,13 @@ const STRATEGY_LABELS_EN: Record<ModificationStrategyGroup, string> = {
   permeability: 'Permeability / Masking',
   simplify: 'Simplify / Alert Removal',
 };
+
+interface CustomAnalogDraft {
+  id: string;
+  smiles: string;
+  name: string;
+  rationale: string;
+}
 
 interface HistoryEntry {
   round: number;
@@ -240,15 +254,20 @@ export const App: React.FC = () => {
   const [historyOpen, setHistoryOpen] = useState<boolean>(false);
   const [examplesOpen, setExamplesOpen] = useState<boolean>(true);
   const [exampleFilter, setExampleFilter] = useState<ExampleFilter>('all');
-  const [quickSmiles, setQuickSmiles] = useState<string>('');
 
   // Collapsible card states (matching MolPly-LCMS accordion UX)
   const [livePreviewOpen, setLivePreviewOpen] = useState<boolean>(true);
   const [bro5PanelOpen, setBro5PanelOpen] = useState<boolean>(true);
   const [issuesPanelOpen, setIssuesPanelOpen] = useState<boolean>(true);
   const [tablePanelOpen, setTablePanelOpen] = useState<boolean>(true);
-  const [chartsPanelOpen, setChartsPanelOpen] = useState<boolean>(true);
+  const [regionSelectorOpen, setRegionSelectorOpen] = useState<boolean>(true);
   const [advancedOptOpen, setAdvancedOptOpen] = useState<boolean>(false);
+
+  // Checkerboard detail drawer & custom-drawn structural modification modal
+  const [detailOpen, setDetailOpen] = useState<boolean>(false);
+  const [customAnalogsByParent, setCustomAnalogsByParent] = useState<Record<string, CustomAnalogDraft[]>>({});
+  const [customModalSeed, setCustomModalSeed] = useState<{ smiles: string; label?: string } | null>(null);
+  const tileRefs = useRef<Record<number, HTMLButtonElement | null>>({});
 
   // Header dropdowns & drag-drop + toast
   const [openMenu, setOpenMenu] = useState<'import' | 'export' | null>(null);
@@ -429,22 +448,56 @@ export const App: React.FC = () => {
     }
   }, [report, tpp, ph, effectiveCats, lockedSmarts, selectedAtomIndices, selectionMode, includeMmp, sortMode]);
 
+  const customCandidates: ModificationCandidate[] = useMemo(() => {
+    if (!report) return [];
+    const drafts = customAnalogsByParent[report.smiles] ?? [];
+    const list: ModificationCandidate[] = [];
+    for (const d of drafts) {
+      try {
+        list.push(
+          buildCustomModificationCandidate({
+            parent: report,
+            smiles: d.smiles,
+            name: d.name,
+            rationale: d.rationale,
+            tpp,
+            ph,
+            customId: d.id,
+          })
+        );
+      } catch {
+        // skip invalid draft
+      }
+    }
+    return list;
+  }, [report, customAnalogsByParent, tpp, ph]);
+
+  const mergedAllCandidates = useMemo(() => {
+    const autoList = optResult?.allCandidates ?? [];
+    if (customCandidates.length === 0) return autoList;
+    const customSmiles = new Set(customCandidates.map((c) => c.smiles));
+    return [...customCandidates, ...autoList.filter((c) => !customSmiles.has(c.smiles))];
+  }, [optResult, customCandidates]);
+
   const displayedCandidates = useMemo(() => {
     if (!optResult) return [];
-    return rankAndFilterCandidates(optResult.allCandidates, strategyFilter, sortMode, 20);
-  }, [optResult, strategyFilter, sortMode]);
+    return rankAndFilterCandidates(mergedAllCandidates, strategyFilter, sortMode, 20);
+  }, [optResult, mergedAllCandidates, strategyFilter, sortMode]);
 
   const displayedOptResult: OptimizationResult | null = useMemo(() => {
     if (!optResult) return null;
     return {
       ...optResult,
       candidates: displayedCandidates,
+      allCandidates: mergedAllCandidates,
+      totalGenerated: mergedAllCandidates.length,
     };
-  }, [optResult, displayedCandidates]);
+  }, [optResult, displayedCandidates, mergedAllCandidates]);
 
   const strategyCounts = useMemo(() => {
     const counts: Record<ModificationStrategyGroup, number> = {
-      all: optResult?.allCandidates.length ?? 0,
+      all: mergedAllCandidates.length,
+      custom: 0,
       polar: 0,
       metabolic: 0,
       rigid_3d: 0,
@@ -452,13 +505,11 @@ export const App: React.FC = () => {
       permeability: 0,
       simplify: 0,
     };
-    if (optResult) {
-      for (const c of optResult.allCandidates) {
-        counts[c.strategyGroup] = (counts[c.strategyGroup] ?? 0) + 1;
-      }
+    for (const c of mergedAllCandidates) {
+      counts[c.strategyGroup] = (counts[c.strategyGroup] ?? 0) + 1;
     }
     return counts;
-  }, [optResult]);
+  }, [mergedAllCandidates]);
 
   const recordHistory = useCallback((smi: string, name: string, mpo: number, isBro5Val: boolean) => {
     setHistory((prev) => {
@@ -623,20 +674,59 @@ export const App: React.FC = () => {
     applyMolecule(smilesDraft, currentName || 'Custom Molecule', shouldPush, 'adme', selectedExampleName);
   }, [smilesDraft, currentName, selectedExampleName, applyMolecule]);
 
-  const handleQuickSmilesSubmit = useCallback(() => {
-    const trimmed = quickSmiles.trim();
+  const handleApplySmilesDraft = useCallback(() => {
+    const trimmed = smilesDraft.trim();
     if (!trimmed) return;
     applyMolecule(
       trimmed,
       'Custom SMILES',
       true,
-      activeTab === 'local' ? 'adme' : undefined,
+      undefined,
       '',
       undefined,
-      isEn ? 'Loaded custom SMILES' : '입력한 SMILES를 불러왔습니다.'
+      isEn ? 'Loaded SMILES into MolPly' : '입력한 SMILES를 MolPly에 반영했습니다.'
     );
-    setQuickSmiles('');
-  }, [quickSmiles, applyMolecule, activeTab, isEn]);
+  }, [smilesDraft, applyMolecule, isEn]);
+
+  const handleAddCustomAnalog = useCallback(
+    (payload: { smiles: string; name: string; rationale: string }) => {
+      if (!report) return;
+      const parentKey = report.smiles;
+      const id = `custom_${Date.now()}`;
+      setCustomAnalogsByParent((prev) => {
+        const cur = prev[parentKey] ?? [];
+        const deduped = cur.filter((c) => c.smiles !== payload.smiles);
+        return {
+          ...prev,
+          [parentKey]: [{ id, smiles: payload.smiles, name: payload.name, rationale: payload.rationale }, ...deduped],
+        };
+      });
+      setCustomModalSeed(null);
+      setStrategyFilter('all');
+      setCompareRank(1);
+      setDetailOpen(true);
+      showToast(
+        isEn
+          ? `Added custom analog "${payload.name}"`
+          : `직접 설계 후보 "${payload.name}"을(를) 추가했습니다.`
+      );
+    },
+    [report, showToast, isEn]
+  );
+
+  const handleDeleteCustomAnalog = useCallback(
+    (customId: string) => {
+      if (!report) return;
+      const parentKey = report.smiles;
+      setCustomAnalogsByParent((prev) => ({
+        ...prev,
+        [parentKey]: (prev[parentKey] ?? []).filter((c) => c.id !== customId),
+      }));
+      setCompareRank(1);
+      showToast(isEn ? 'Removed custom analog' : '직접 설계 후보를 삭제했습니다.');
+    },
+    [report, showToast, isEn]
+  );
 
   const handleFileLoad = useCallback(
     (file: File) => {
@@ -820,7 +910,7 @@ export const App: React.FC = () => {
             onClick={() => setActiveTab('opt')}
           >
             {isEn ? 'Modification' : '구조 변형'}
-            {optResult && <span className="mp-tab-count mono">{optResult.totalGenerated}</span>}
+            {optResult && <span className="mp-tab-count mono">{mergedAllCandidates.length}</span>}
           </button>
           <button
             type="button"
@@ -1197,41 +1287,7 @@ export const App: React.FC = () => {
             </div>
           </section>
 
-          <div className="mp-sec-divider" />
-
-          {/* 3. QUICK SMILES INPUT (mirrors MolPly-LCMS EXTRACT EIC) */}
-          <section className="mp-sec">
-            <span className="mp-sec-title">
-              {isEn ? 'QUICK SMILES INPUT' : 'SMILES 빠른 입력'}
-            </span>
-            <div className="quick-input-row">
-              <input
-                className="mp-input mono"
-                value={quickSmiles}
-                onChange={(e) => setQuickSmiles(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') handleQuickSmilesSubmit();
-                }}
-                placeholder={isEn ? 'e.g. CC(=O)Oc1ccccc1C(=O)O' : '예: CC(=O)Oc1ccccc1C(=O)O'}
-                aria-label={isEn ? 'Quick SMILES input' : 'SMILES 빠른 입력'}
-              />
-              <button
-                type="button"
-                className="quick-go-btn"
-                onClick={handleQuickSmilesSubmit}
-                title={isEn ? 'Load SMILES & Analyze' : 'SMILES 불러오기 및 분석'}
-              >
-                +
-              </button>
-            </div>
-            <div className="sidebar-hint">
-              {isEn
-                ? 'Enter a SMILES or drop a .mol / .sdf file anywhere to evaluate immediately.'
-                : 'SMILES를 입력하거나 .mol/.sdf 파일을 창에 드래그하면 즉시 분석됩니다.'}
-            </div>
-          </section>
-
-          {/* 4. PINNED LOCAL PRIVACY BOX (exact MolPly-LCMS .privacy-box) */}
+          {/* 3. PINNED LOCAL PRIVACY BOX (exact MolPly-LCMS .privacy-box) */}
           <div className="privacy-box">
             <Lock size={13} style={{ flexShrink: 0, marginTop: 2 }} />
             <span>
@@ -1306,21 +1362,19 @@ export const App: React.FC = () => {
               )}
             </div>
 
-            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-              {activeTab === 'input' ? (
-                <button type="button" className="mp-btn primary" onClick={handleRunFromDraft}>
-                  <Play size={12} /> {isEn ? 'ADME Analysis' : 'ADME 분석 보기'}
-                </button>
-              ) : activeTab === 'adme' ? (
-                <button type="button" className="mp-btn primary" onClick={() => setActiveTab('opt')}>
-                  <Crosshair size={13} /> {isEn ? 'Explore Modifications' : '위치 지정 변형 →'}
-                </button>
-              ) : (
-                <button type="button" className="mp-btn" onClick={() => setActiveTab('input')}>
-                  {isEn ? 'Edit in MolPly' : 'MolPly에서 편집'}
-                </button>
-              )}
-            </div>
+            {activeTab !== 'input' && (
+              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                {activeTab === 'adme' ? (
+                  <button type="button" className="mp-btn primary" onClick={() => setActiveTab('opt')}>
+                    <Crosshair size={13} /> {isEn ? 'Explore Modifications' : '위치 지정 변형 →'}
+                  </button>
+                ) : (
+                  <button type="button" className="mp-btn" onClick={() => setActiveTab('input')}>
+                    {isEn ? 'Edit in MolPly' : 'MolPly에서 편집'}
+                  </button>
+                )}
+              </div>
+            )}
           </div>
 
           {/* Mismatch Notice Banner when manual Small/Medium mode disagrees with detected molecular size */}
@@ -1407,6 +1461,7 @@ export const App: React.FC = () => {
               initialName={EXAMPLE_MOLECULES[0].name}
               smilesDraft={smilesDraft}
               onSmilesDraftChange={setSmilesDraft}
+              onApplySmiles={handleApplySmilesDraft}
               onRunAnalysis={handleRunFromDraft}
               onLiveChange={handleMolplyLiveChange}
               onExport={handleMolplyExport}
@@ -1688,13 +1743,7 @@ export const App: React.FC = () => {
                     <span className="mp-card-title">
                       {isEn ? '6-Axis ADME Profile Radar' : '6축 ADME 프로파일 레이더'}
                     </span>
-                    <button
-                      type="button"
-                      className="mp-btn mp-btn-sm primary"
-                      onClick={() => setActiveTab('opt')}
-                    >
-                      <Crosshair size={12} /> {isEn ? 'Site Modification →' : '위치 지정 변형 →'}
-                    </button>
+                    <span className="mp-badge mp-badge-slate mono">MPO {report.mpoScore.toFixed(1)}</span>
                   </div>
                   <div className="mp-card-body">
                     <RadarChart parent={report} lang={lang} />
@@ -1967,23 +2016,47 @@ export const App: React.FC = () => {
           {/* =============================================================== */}
           {activeTab === 'opt' && report && optResult && displayedOptResult && (
             <>
-              <MoleculeRegionSelector
-                report={report}
-                selectedAtoms={selectedAtomIndices}
-                selectionMode={selectionMode}
-                topology={optResult.regionTopology}
-                showLiabilities={showLiabilities}
-                onChangeShowLiabilities={setShowLiabilities}
-                onChangeSelectedAtoms={handleSelectRegion}
-                onChangeMode={(mode) => {
-                  setSelectionMode(mode);
-                  setStrategyFilter('all');
-                  setCompareRank(1);
-                }}
-                lang={lang}
-              />
+              {/* Collapsible Interactive 2D Site / Region Selector */}
+              {regionSelectorOpen ? (
+                <MoleculeRegionSelector
+                  report={report}
+                  selectedAtoms={selectedAtomIndices}
+                  selectionMode={selectionMode}
+                  topology={optResult.regionTopology}
+                  showLiabilities={showLiabilities}
+                  onChangeShowLiabilities={setShowLiabilities}
+                  onChangeSelectedAtoms={handleSelectRegion}
+                  onChangeMode={(mode) => {
+                    setSelectionMode(mode);
+                    setStrategyFilter('all');
+                    setCompareRank(1);
+                  }}
+                  lang={lang}
+                />
+              ) : (
+                <div className="mp-card">
+                  <div
+                    className="mp-card-head collapsible collapsed"
+                    onClick={() => setRegionSelectorOpen(true)}
+                  >
+                    <span className="mp-card-title">
+                      <ChevronRight size={13} />
+                      <Crosshair size={13} color="#0d9488" />
+                      {isEn ? 'Interactive 2D Site / Region Explorer' : '위치 · 영역 지정 구조 변형 탐색기'}
+                      {selectedAtomIndices.length > 0 && (
+                        <span className="mp-badge mp-badge-teal">
+                          {isEn ? `${selectedAtomIndices.length} atoms selected` : `${selectedAtomIndices.length}원자 선택됨`}
+                        </span>
+                      )}
+                    </span>
+                    <span className="mp-collapse-hint">
+                      {isEn ? 'Click to expand' : '클릭하여 펼치기'}
+                    </span>
+                  </div>
+                </div>
+              )}
 
-              {/* Controls + Strategy Diversity Filter Bar (MolPly-LCMS Multi-Spectrum style) */}
+              {/* Controls + Strategy Diversity Filter Bar */}
               <div className="mp-card">
                 <div className="mp-card-head">
                   <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
@@ -1998,12 +2071,39 @@ export const App: React.FC = () => {
                     </span>
                     <span className="mp-badge mp-badge-blue mono">
                       {isEn
-                        ? `${optResult.totalGenerated} generated · ${displayedCandidates.length} shown (${optResult.elapsedMs}ms)`
-                        : `총 ${optResult.totalGenerated}건 생성 · ${displayedCandidates.length}건 표시 (${optResult.elapsedMs}ms)`}
+                        ? `${mergedAllCandidates.length} total · ${displayedCandidates.length} shown`
+                        : `총 ${mergedAllCandidates.length}건 · ${displayedCandidates.length}건 표시`}
                     </span>
+                    {customCandidates.length > 0 && (
+                      <span className="mp-badge mp-badge-teal">
+                        {isEn ? `${customCandidates.length} custom` : `직접 설계 ${customCandidates.length}건`}
+                      </span>
+                    )}
                   </div>
 
                   <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                    <button
+                      type="button"
+                      className="mp-btn mp-btn-sm teal"
+                      onClick={() => setCustomModalSeed({ smiles: report.smiles, label: report.name })}
+                      title={isEn ? 'Draw your own custom analog in MolPly and add to comparison' : 'MolPly에서 원하는 구조 변형을 직접 그려서 후보 목록과 그래프에 바로 추가'}
+                    >
+                      <Plus size={12} /> {isEn ? 'Draw Custom Analog' : '직접 그려서 추가'}
+                    </button>
+                    <button
+                      type="button"
+                      className={`mp-btn mp-btn-sm ${!regionSelectorOpen ? 'toggle-on' : ''}`}
+                      onClick={() => setRegionSelectorOpen((v) => !v)}
+                      title={isEn ? 'Toggle 2D region selector to maximize comparison space' : '비교 화면을 넓게 보기 위해 2D 영역 탐색기 접기/펼치기'}
+                    >
+                      {regionSelectorOpen
+                        ? isEn
+                          ? 'Hide Region Map'
+                          : '영역 탐색기 접기'
+                        : isEn
+                        ? 'Show Region Map'
+                        : '영역 탐색기 펼치기'}
+                    </button>
                     <button
                       type="button"
                       className={`mp-btn mp-btn-sm ${advancedOptOpen ? 'toggle-on' : ''}`}
@@ -2015,7 +2115,7 @@ export const App: React.FC = () => {
                       <Download size={12} /> CSV
                     </button>
                     <button type="button" className="mp-btn mp-btn-sm primary" onClick={handleExportSdf}>
-                      <Download size={12} /> SDF (DockStudio)
+                      <Download size={12} /> SDF
                     </button>
                   </div>
                 </div>
@@ -2111,226 +2211,365 @@ export const App: React.FC = () => {
               {displayedCandidates.length === 0 ? (
                 <div className="mp-card">
                   <div className="mp-card-body" style={{ textAlign: 'center', padding: 28, color: '#64748b' }}>
-                    {isEn
-                      ? 'No valid modifications matched the current selection/constraints. Try another atom/region or relax filters.'
-                      : '현재 선택한 영역/제약 조건에서 생성된 변형 후보가 없습니다. 다른 원자·영역을 선택하거나 필터를 완화해 보세요.'}
+                    <div style={{ marginBottom: 10 }}>
+                      {isEn
+                        ? 'No automatic modifications matched the current constraints. Try relaxing filters or draw your own analog!'
+                        : '현재 선택한 영역/제약 조건에서 생성된 변형 후보가 없습니다. 필터를 완화하거나 직접 변형 구조를 그려 추가해 보세요.'}
+                    </div>
+                    <button
+                      type="button"
+                      className="mp-btn teal"
+                      onClick={() => setCustomModalSeed({ smiles: report.smiles, label: report.name })}
+                    >
+                      <Plus size={13} /> {isEn ? 'Draw Custom Analog' : '직접 그려서 후보 추가'}
+                    </button>
                   </div>
                 </div>
               ) : (
-                <>
-                  {/* Collapsible Pareto + Radar Comparison Pair */}
-                  <div className="mp-card">
-                    <div
-                      className={`mp-card-head collapsible ${chartsPanelOpen ? '' : 'collapsed'}`}
-                      onClick={() => setChartsPanelOpen((v) => !v)}
-                    >
+                /* =============================================================
+                   COMPARISON WORKBENCH:
+                   Top = Always-visible Pareto + Radar charts
+                   Bottom = Independently scrollable Checkerboard Grid
+                            + Click-to-reveal Detail Explanation Drawer
+                   ============================================================= */
+                <div className="opt-workbench">
+                  {/* TOP: Compact Always-Visible Pareto + Radar Charts */}
+                  <div className="opt-charts-sticky">
+                    <div className="mp-card-head">
                       <span className="mp-card-title">
-                        {chartsPanelOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
                         {isEn ? 'Pareto Trade-off & Parent vs Candidate Radar' : 'Pareto 분포 & 원 분자 vs 후보 레이더 비교'}
                       </span>
-                      <span className="mp-collapse-hint">
-                        {chartsPanelOpen ? (isEn ? 'Click to collapse' : '클릭하여 접기') : isEn ? 'Click to expand' : '클릭하여 펼치기'}
-                      </span>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                        <span style={{ fontSize: 11, color: '#64748b' }}>
+                          {isEn ? 'Comparing:' : '비교 후보:'}
+                        </span>
+                        <select
+                          className="mp-select"
+                          style={{ width: 'auto', maxWidth: 270, padding: '3px 7px', fontSize: 11 }}
+                          value={comparedCand?.rank ?? 1}
+                          onChange={(e) => {
+                            const r = Number(e.target.value);
+                            setCompareRank(r);
+                            setDetailOpen(true);
+                            tileRefs.current[r]?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+                          }}
+                        >
+                          {displayedCandidates.map((c) => (
+                            <option key={`${c.rank}_${c.ruleId}`} value={c.rank}>
+                              {c.sourceEngine === 'Custom-User' ? '★' : ''}#{c.rank} {c.ruleName} ({c.deltaMpo >= 0 ? '+' : ''}
+                              {c.deltaMpo.toFixed(1)})
+                            </option>
+                          ))}
+                        </select>
+                      </div>
                     </div>
-                    {chartsPanelOpen && (
-                      <div className="mp-card-body">
-                        <div className="split-2">
-                          <div>
-                            <div style={{ fontSize: 11.5, fontWeight: 700, color: '#334155', marginBottom: 6 }}>
-                              {isEn ? 'ADME MPO vs SA Score (click point to compare)' : 'ADME MPO vs 합성 난이도 (점 클릭 시 우측 레이더 비교)'}
-                            </div>
-                            <ParetoChart
-                              opt={displayedOptResult}
-                              selectedRank={comparedCand?.rank}
-                              onSelectCandidate={(c) => setCompareRank(c.rank)}
-                              lang={lang}
-                            />
+
+                    <div className="opt-charts-grid">
+                      <ParetoChart
+                        opt={displayedOptResult}
+                        selectedRank={comparedCand?.rank}
+                        onSelectCandidate={(c) => {
+                          setCompareRank(c.rank);
+                          setDetailOpen(true);
+                          tileRefs.current[c.rank]?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+                        }}
+                        lang={lang}
+                        compact
+                      />
+                      <RadarChart
+                        parent={optResult.parent}
+                        compare={comparedCand?.report}
+                        lang={lang}
+                        compact
+                      />
+                    </div>
+                  </div>
+
+                  {/* BOTTOM: Independently Scrollable Checkerboard Grid + Click-to-Show Detail Panel */}
+                  <div className={`opt-bottom-split ${detailOpen && comparedCand ? 'has-detail' : ''}`}>
+                    {/* LEFT (or FULL): Checkerboard Structure Grid Box */}
+                    <div className="cand-grid-card">
+                      <div className="mp-card-head">
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 7, flexWrap: 'wrap' }}>
+                          <span className="mp-card-title">
+                            {isEn ? 'Candidate Structures' : '구조 변형 예시'}
+                            <span className="mp-badge mp-badge-blue mono">{displayedCandidates.length}</span>
+                          </span>
+                          <span style={{ fontSize: 11, color: '#64748b' }}>
+                            {isEn
+                              ? 'Click any structure for radar & details · Green = modified'
+                              : '구조 클릭 시 레이더 비교 & 상세 설명 표시 · 초록 = 변경 부위'}
+                          </span>
+                        </div>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+                          {detailOpen && (
+                            <button
+                              type="button"
+                              className="mp-btn mp-btn-sm"
+                              onClick={() => setDetailOpen(false)}
+                            >
+                              {isEn ? 'Full Grid' : '바둑판 전체 보기'}
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            className="mp-btn mp-btn-sm teal"
+                            onClick={() => setCustomModalSeed({ smiles: report.smiles, label: report.name })}
+                          >
+                            <Plus size={11} /> {isEn ? 'Draw Custom' : '직접 추가'}
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="cand-grid-scroll">
+                        {displayedCandidates.map((cand) => {
+                          const isSelected = comparedCand?.rank === cand.rank;
+                          const isCustom = cand.sourceEngine === 'Custom-User';
+                          return (
+                            <button
+                              key={`${cand.rank}_${cand.ruleId}_${cand.smiles}`}
+                              ref={(el) => {
+                                tileRefs.current[cand.rank] = el;
+                              }}
+                              type="button"
+                              className={`cand-tile ${isSelected ? 'active' : ''} ${isCustom ? 'custom' : ''}`}
+                              onClick={() => {
+                                setCompareRank(cand.rank);
+                                setDetailOpen(true);
+                              }}
+                              title={`#${cand.rank} ${cand.ruleName} — MPO ${cand.report.mpoScore.toFixed(1)} (${cand.deltaMpo >= 0 ? '+' : ''}${cand.deltaMpo.toFixed(1)})`}
+                            >
+                              <div className="cand-tile-top">
+                                <span className={`cand-tile-rank mono ${isCustom ? 'custom' : ''}`}>
+                                  {isCustom ? `★ 직접 #${cand.rank}` : `#${cand.rank}`}
+                                </span>
+                                <span className={`cand-tile-mpo mono ${cand.deltaMpo >= 0 ? 'pos' : 'neg'}`}>
+                                  {cand.report.mpoScore.toFixed(1)} ({cand.deltaMpo >= 0 ? '+' : ''}
+                                  {cand.deltaMpo.toFixed(1)})
+                                </span>
+                              </div>
+                              <div
+                                className="cand-tile-svg"
+                                dangerouslySetInnerHTML={{
+                                  __html: renderDiffSvg(optResult.parent.smiles, cand.smiles, 190, 110),
+                                }}
+                              />
+                              <div className="cand-tile-caption">{cand.ruleName}</div>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    {/* RIGHT: Click-to-Reveal Detailed Explanation Panel */}
+                    {detailOpen && comparedCand && (
+                      <div className="cand-detail-card">
+                        <div className="mp-card-head">
+                          <span className="mp-card-title" style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                            {comparedCand.sourceEngine === 'Custom-User' ? '★ ' : ''}#{comparedCand.rank}{' '}
+                            {comparedCand.ruleName}
+                          </span>
+                          <button
+                            type="button"
+                            className="mp-btn mp-btn-sm"
+                            onClick={() => setDetailOpen(false)}
+                            title={isEn ? 'Close details' : '설명 패널 닫기'}
+                            aria-label="Close detail panel"
+                          >
+                            <X size={12} />
+                          </button>
+                        </div>
+
+                        <div className="cand-detail-scroll">
+                          {/* Badges & Score */}
+                          <div className="pill-strip">
+                            <span
+                              className={`mp-badge mono ${
+                                comparedCand.deltaMpo >= 0 ? 'mp-badge-green' : 'mp-badge-rose'
+                              }`}
+                            >
+                              MPO {comparedCand.report.mpoScore.toFixed(1)} ({comparedCand.deltaMpo >= 0 ? '+' : ''}
+                              {comparedCand.deltaMpo.toFixed(1)})
+                            </span>
+                            <span className="mp-badge mp-badge-slate">
+                              {strategyLabel(comparedCand.strategyGroup)}
+                            </span>
+                            <span className="mp-badge mp-badge-blue">{comparedCand.strategyTag}</span>
+                            {comparedCand.mmpEvidence && (
+                              <span className="mp-badge mp-badge-violet mono">
+                                MMP N={comparedCand.mmpEvidence.pairCount.toLocaleString()}
+                              </span>
+                            )}
                           </div>
-                          <div>
-                            <div
+
+                          {/* Larger Diff Structure Preview */}
+                          <div
+                            className="cand-detail-svg"
+                            dangerouslySetInnerHTML={{
+                              __html: renderDiffSvg(optResult.parent.smiles, comparedCand.smiles, 320, 140),
+                            }}
+                          />
+
+                          {/* Detailed Medicinal Chemistry Rationale */}
+                          <div style={{ fontSize: 12, color: '#334155', lineHeight: 1.55 }}>
+                            {comparedCand.rationale}
+                          </div>
+
+                          {/* Improved & Tradeoff Tags */}
+                          {(comparedCand.improvedTags.length > 0 || comparedCand.tradeoffTags.length > 0) && (
+                            <div className="pill-strip">
+                              {comparedCand.improvedTags.map((t) => (
+                                <span key={t} className="mp-badge mp-badge-green">
+                                  ✓ {t}
+                                </span>
+                              ))}
+                              {comparedCand.tradeoffTags.map((t) => (
+                                <span key={t} className="mp-badge mp-badge-amber">
+                                  ⚠ {t}
+                                </span>
+                              ))}
+                            </div>
+                          )}
+
+                          {/* Key Property Delta Grid */}
+                          <div className="cand-detail-metrics mono">
+                            <div className="cand-metric-mini">
+                              <div className="cand-metric-mini-lbl">MW</div>
+                              <div className="cand-metric-mini-val">
+                                {comparedCand.report.physchem.mw.toFixed(1)}
+                              </div>
+                            </div>
+                            <div className="cand-metric-mini">
+                              <div className="cand-metric-mini-lbl">cLogP</div>
+                              <div className="cand-metric-mini-val">
+                                {comparedCand.report.physchem.clogp.toFixed(2)} (
+                                {comparedCand.deltaMetrics.cLogP >= 0 ? '+' : ''}
+                                {comparedCand.deltaMetrics.cLogP.toFixed(2)})
+                              </div>
+                            </div>
+                            <div className="cand-metric-mini">
+                              <div className="cand-metric-mini-lbl">LogS</div>
+                              <div className="cand-metric-mini-val">
+                                {comparedCand.report.endpoints.solubility_logs.value.toFixed(2)} (
+                                {comparedCand.deltaMetrics.LogS >= 0 ? '+' : ''}
+                                {comparedCand.deltaMetrics.LogS.toFixed(2)})
+                              </div>
+                            </div>
+                            {bro5Mode ? (
+                              <>
+                                <div className="cand-metric-mini">
+                                  <div className="cand-metric-mini-lbl">AbbVie MPS</div>
+                                  <div className="cand-metric-mini-val">
+                                    {comparedCand.report.physchem.abbvieMps.toFixed(1)}
+                                  </div>
+                                </div>
+                                <div className="cand-metric-mini">
+                                  <div className="cand-metric-mini-lbl">RotB / HBD</div>
+                                  <div className="cand-metric-mini-val">
+                                    {comparedCand.report.physchem.rotatableBonds} / {comparedCand.report.physchem.hbd}
+                                  </div>
+                                </div>
+                              </>
+                            ) : (
+                              <>
+                                <div className="cand-metric-mini">
+                                  <div className="cand-metric-mini-lbl">hERG</div>
+                                  <div className="cand-metric-mini-val">
+                                    {comparedCand.report.endpoints.herg.value.toFixed(2)}
+                                  </div>
+                                </div>
+                                <div className="cand-metric-mini">
+                                  <div className="cand-metric-mini-lbl">CYP2D6</div>
+                                  <div className="cand-metric-mini-val">
+                                    {comparedCand.report.endpoints.cyp2d6_inh.value.toFixed(2)}
+                                  </div>
+                                </div>
+                              </>
+                            )}
+                            <div className="cand-metric-mini">
+                              <div className="cand-metric-mini-lbl">SA / Sim</div>
+                              <div className="cand-metric-mini-val">
+                                {comparedCand.report.physchem.saScore.toFixed(2)} / {comparedCand.similarityToParent.toFixed(2)}
+                              </div>
+                            </div>
+                          </div>
+
+                          {/* SMILES Copy Row */}
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+                            <code
+                              className="mono"
                               style={{
-                                display: 'flex',
-                                justifyContent: 'space-between',
-                                alignItems: 'center',
-                                marginBottom: 6,
-                                gap: 8,
+                                flex: 1,
+                                fontSize: 10.5,
+                                background: '#f8fafc',
+                                border: '1px solid #e2e8f0',
+                                padding: '4px 7px',
+                                borderRadius: 5,
+                                wordBreak: 'break-all',
+                                color: '#334155',
                               }}
                             >
-                              <span style={{ fontSize: 11.5, fontWeight: 700, color: '#334155' }}>
-                                {isEn ? 'Parent vs Candidate Comparison' : '원 분자 vs 추천 후보 비교'}
-                              </span>
-                              <select
-                                className="mp-select"
-                                style={{ width: 'auto', maxWidth: 250, padding: '3px 7px', fontSize: 11 }}
-                                value={comparedCand?.rank ?? 1}
-                                onChange={(e) => setCompareRank(Number(e.target.value))}
+                              {comparedCand.smiles}
+                            </code>
+                            <button
+                              type="button"
+                              className="mp-btn mp-btn-sm"
+                              onClick={() => handleCopy(comparedCand.smiles)}
+                              title={isEn ? 'Copy SMILES' : 'SMILES 복사'}
+                            >
+                              {copiedSmi === comparedCand.smiles ? <Check size={12} color="#059669" /> : <Copy size={12} />}
+                            </button>
+                          </div>
+
+                          {/* Action Buttons */}
+                          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', paddingTop: 2 }}>
+                            <button
+                              type="button"
+                              className="mp-btn primary"
+                              style={{ flex: 1 }}
+                              onClick={() =>
+                                applyMolecule(
+                                  comparedCand.smiles,
+                                  `R${history.length + 1}_${comparedCand.ruleId}`,
+                                  true,
+                                  'input',
+                                  '',
+                                  undefined,
+                                  isEn ? `Loaded #${comparedCand.rank} into MolPly` : `#${comparedCand.rank} 후보를 MolPly로 불러왔습니다.`
+                                )
+                              }
+                            >
+                              {isEn ? 'Apply to MolPly' : 'MolPly로 수정'}
+                            </button>
+                            <button
+                              type="button"
+                              className="mp-btn"
+                              style={{ flex: 1 }}
+                              onClick={() =>
+                                setCustomModalSeed({
+                                  smiles: comparedCand.smiles,
+                                  label: `#${comparedCand.rank} ${comparedCand.ruleName}`,
+                                })
+                              }
+                            >
+                              <Pencil size={12} /> {isEn ? 'Tweak & Add' : '기반 직접 변형'}
+                            </button>
+                            {comparedCand.sourceEngine === 'Custom-User' && (
+                              <button
+                                type="button"
+                                className="mp-btn rose"
+                                onClick={() => handleDeleteCustomAnalog(comparedCand.ruleId)}
+                                title={isEn ? 'Delete custom analog' : '직접 설계 후보 삭제'}
                               >
-                                {displayedCandidates.map((c) => (
-                                  <option key={c.rank} value={c.rank}>
-                                    #{c.rank} {c.ruleName} ({c.deltaMpo >= 0 ? '+' : ''}
-                                    {c.deltaMpo.toFixed(1)})
-                                  </option>
-                                ))}
-                              </select>
-                            </div>
-                            <RadarChart parent={optResult.parent} compare={comparedCand?.report} lang={lang} />
+                                <Trash2 size={12} />
+                              </button>
+                            )}
                           </div>
                         </div>
                       </div>
                     )}
                   </div>
-
-                  {/* Recommended Candidates Card */}
-                  <div className="mp-card">
-                    <div className="mp-card-head">
-                      <span className="mp-card-title">
-                        {isEn ? 'Recommended Structural Modifications' : '추천 구조 변형 예시'}
-                        <span className="mp-badge mp-badge-blue mono">{displayedCandidates.length}</span>
-                      </span>
-                      <span style={{ fontSize: 11, color: '#64748b' }}>
-                        {isEn ? 'Green highlight = MCS Diff newly introduced / modified region' : '초록색 하이라이트 = MCS Diff 신규 변경·도입 부위'}
-                      </span>
-                    </div>
-
-                    <div>
-                      {displayedCandidates.map((cand) => {
-                        const isCompared = comparedCand?.rank === cand.rank;
-                        return (
-                          <div
-                            key={`${cand.rank}_${cand.ruleId}_${cand.smiles}`}
-                            className={`cand-row ${isCompared ? 'selected-compare' : ''}`}
-                          >
-                            <div
-                              className="cand-svg-box"
-                              dangerouslySetInnerHTML={{
-                                __html: renderDiffSvg(optResult.parent.smiles, cand.smiles, 260, 154),
-                              }}
-                            />
-
-                            <div style={{ minWidth: 0 }}>
-                              <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 5, marginBottom: 4 }}>
-                                <strong style={{ fontSize: 13 }}>
-                                  #{cand.rank} {cand.ruleName}
-                                </strong>
-                                <span className="mp-badge mp-badge-slate">{strategyLabel(cand.strategyGroup)}</span>
-                                <span className="mp-badge mp-badge-blue">{cand.strategyTag}</span>
-                                {cand.mmpEvidence && (
-                                  <span className="mp-badge mp-badge-violet mono">
-                                    MMP N={cand.mmpEvidence.pairCount.toLocaleString()} · ΔLogP{' '}
-                                    {cand.mmpEvidence.medianDeltaLogP >= 0 ? '+' : ''}
-                                    {cand.mmpEvidence.medianDeltaLogP.toFixed(2)}
-                                  </span>
-                                )}
-                                <strong
-                                  className="mono"
-                                  style={{
-                                    color: cand.deltaMpo >= 0 ? '#059669' : '#e11d48',
-                                    fontSize: 12.5,
-                                    marginLeft: 2,
-                                  }}
-                                >
-                                  MPO {cand.report.mpoScore.toFixed(1)} ({cand.deltaMpo >= 0 ? '+' : ''}
-                                  {cand.deltaMpo.toFixed(1)})
-                                </strong>
-                              </div>
-
-                              <div style={{ fontSize: 11.5, color: '#475569', marginBottom: 5 }}>{cand.rationale}</div>
-
-                              {(cand.improvedTags.length > 0 || cand.tradeoffTags.length > 0) && (
-                                <div className="pill-strip" style={{ marginBottom: 5 }}>
-                                  {cand.improvedTags.map((t) => (
-                                    <span key={t} className="mp-badge mp-badge-green">
-                                      ✓ {t}
-                                    </span>
-                                  ))}
-                                  {cand.tradeoffTags.map((t) => (
-                                    <span key={t} className="mp-badge mp-badge-amber">
-                                      ⚠ {t}
-                                    </span>
-                                  ))}
-                                </div>
-                              )}
-
-                              <div className="mono" style={{ fontSize: 11, color: '#334155', marginBottom: 6 }}>
-                                MW {cand.report.physchem.mw.toFixed(1)} · cLogP {cand.report.physchem.clogp.toFixed(2)} (
-                                {cand.deltaMetrics.cLogP >= 0 ? '+' : ''}
-                                {cand.deltaMetrics.cLogP.toFixed(2)}) · LogS{' '}
-                                {cand.report.endpoints.solubility_logs.value.toFixed(2)} (
-                                {cand.deltaMetrics.LogS >= 0 ? '+' : ''}
-                                {cand.deltaMetrics.LogS.toFixed(2)}) ·{' '}
-                                {bro5Mode ? (
-                                  <>
-                                    TPSA {cand.report.physchem.tpsa.toFixed(0)} · HBD {cand.report.physchem.hbd} · RotB{' '}
-                                    {cand.report.physchem.rotatableBonds} · MPS {cand.report.physchem.abbvieMps.toFixed(1)} ·{' '}
-                                  </>
-                                ) : (
-                                  <>
-                                    hERG {cand.report.endpoints.herg.value.toFixed(2)} · CYP2D6{' '}
-                                    {cand.report.endpoints.cyp2d6_inh.value.toFixed(2)} ·{' '}
-                                  </>
-                                )}
-                                SA {cand.report.physchem.saScore.toFixed(2)} · Sim {cand.similarityToParent.toFixed(2)}
-                              </div>
-
-                              <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
-                                <code
-                                  className="mono"
-                                  style={{
-                                    fontSize: 10.5,
-                                    background: '#f8fafc',
-                                    border: '1px solid #e2e8f0',
-                                    padding: '2px 6px',
-                                    borderRadius: 5,
-                                    wordBreak: 'break-all',
-                                    color: '#334155',
-                                  }}
-                                >
-                                  {cand.smiles}
-                                </code>
-                                <button
-                                  type="button"
-                                  className="mp-btn mp-btn-sm"
-                                  style={{ padding: '3px 6px' }}
-                                  onClick={() => handleCopy(cand.smiles)}
-                                  title={isEn ? 'Copy candidate SMILES' : '후보 SMILES 복사'}
-                                >
-                                  {copiedSmi === cand.smiles ? <Check size={11} color="#059669" /> : <Copy size={11} />}
-                                </button>
-                              </div>
-                            </div>
-
-                            <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-                              <button
-                                type="button"
-                                className="mp-btn primary"
-                                onClick={() =>
-                                  applyMolecule(
-                                    cand.smiles,
-                                    `R${history.length + 1}_${cand.ruleId}`,
-                                    true,
-                                    'input',
-                                    '',
-                                    undefined,
-                                    isEn ? `Loaded #${cand.rank} into MolPly` : `#${cand.rank} 후보를 MolPly로 불러왔습니다.`
-                                  )
-                                }
-                              >
-                                {isEn ? 'Edit in MolPly' : 'MolPly로 수정'}
-                              </button>
-                              <button
-                                type="button"
-                                className={`mp-btn ${isCompared ? 'toggle-on' : ''}`}
-                                onClick={() => setCompareRank(cand.rank)}
-                              >
-                                {isEn ? 'Compare Radar' : '레이더 비교'}
-                              </button>
-                            </div>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  </div>
-                </>
+                </div>
               )}
             </>
           )}
@@ -2536,6 +2775,26 @@ uv run streamlit run src/molply_adme/app.py`}
             </div>
           </div>
         </div>
+      )}
+
+      {/* Custom Structural Modification Modal (Live MolPly 2D Drawing) */}
+      {customModalSeed && report && (
+        <CustomModModal
+          baseUrl={molplyUrl}
+          parentReport={report}
+          seedSmiles={customModalSeed.smiles}
+          seedLabel={customModalSeed.label}
+          defaultName={
+            isEn
+              ? `Custom Analog #${customCandidates.length + 1}`
+              : `직접 설계 #${customCandidates.length + 1}`
+          }
+          tpp={tpp}
+          ph={ph}
+          lang={lang}
+          onClose={() => setCustomModalSeed(null)}
+          onAdd={handleAddCustomAnalog}
+        />
       )}
 
       {/* Bottom-Right Floating Toast (Exact MolPly-LCMS UX) */}

@@ -6,18 +6,25 @@ interface ParetoChartProps {
   selectedRank?: number;
   onSelectCandidate?: (cand: ModificationCandidate) => void;
   lang?: 'ko' | 'en';
+  compact?: boolean;
 }
 
-export const ParetoChart: React.FC<ParetoChartProps> = ({ opt, selectedRank, onSelectCandidate, lang = 'ko' }) => {
+export const ParetoChart: React.FC<ParetoChartProps> = ({
+  opt,
+  selectedRank,
+  onSelectCandidate,
+  lang = 'ko',
+  compact = false,
+}) => {
   const isEn = lang === 'en';
   const [hovered, setHovered] = useState<ModificationCandidate | null>(null);
 
-  const w = 580;
-  const h = 285;
-  const padL = 52;
-  const padR = 22;
-  const padT = 20;
-  const padB = 42;
+  const w = 560;
+  const h = compact ? 215 : 275;
+  const padL = 48;
+  const padR = 20;
+  const padT = 16;
+  const padB = 38;
 
   const allSa = [opt.parent.physchem.saScore, ...opt.candidates.map((c) => c.report.physchem.saScore)];
   const allMpo = [opt.parent.mpoScore, ...opt.candidates.map((c) => c.report.mpoScore)];
@@ -35,10 +42,11 @@ export const ParetoChart: React.FC<ParetoChartProps> = ({ opt, selectedRank, onS
 
   const yTicks = [0, 0.25, 0.5, 0.75, 1].map((t) => minMpo + t * (maxMpo - minMpo));
   const xTicks = [0, 0.25, 0.5, 0.75, 1].map((t) => minSa + t * (maxSa - minSa));
+  const hasCustom = opt.candidates.some((c) => c.sourceEngine === 'Custom-User');
 
   return (
     <div style={{ position: 'relative', width: '100%' }}>
-      <svg viewBox={`0 0 ${w} ${h}`} style={{ width: '100%', height: 'auto', display: 'block' }}>
+      <svg viewBox={`0 0 ${w} ${h}`} style={{ width: '100%', height: 'auto', display: 'block', maxHeight: compact ? 215 : undefined }}>
         <rect x={padL} y={padT} width={w - padL - padR} height={h - padT - padB} fill="#f8fafc" rx={6} />
         {yTicks.map((v, i) => {
           const y = yScale(v);
@@ -56,26 +64,26 @@ export const ParetoChart: React.FC<ParetoChartProps> = ({ opt, selectedRank, onS
           return (
             <g key={`xt_${i}`}>
               <line x1={x} y1={padT} x2={x} y2={h - padB} stroke="#e2e8f0" strokeDasharray="3,3" />
-              <text x={x} y={h - padB + 15} textAnchor="middle" fontSize={10} fill="#64748b">
+              <text x={x} y={h - padB + 14} textAnchor="middle" fontSize={10} fill="#64748b">
                 {v.toFixed(1)}
               </text>
             </g>
           );
         })}
 
-        <text x={(padL + w - padR) / 2} y={h - 6} textAnchor="middle" fontSize={11} fontWeight={700} fill="#334155">
+        <text x={(padL + w - padR) / 2} y={h - 5} textAnchor="middle" fontSize={10.5} fontWeight={700} fill="#334155">
           {isEn ? 'Synthetic Accessibility (SA Score · lower is easier)' : '합성 난이도 (SA Score · 낮을수록 쉬움)'}
         </text>
         <text
-          x={14}
+          x={13}
           y={(padT + h - padB) / 2}
           textAnchor="middle"
-          fontSize={11}
+          fontSize={10.5}
           fontWeight={700}
           fill="#334155"
-          transform={`rotate(-90 14 ${(padT + h - padB) / 2})`}
+          transform={`rotate(-90 13 ${(padT + h - padB) / 2})`}
         >
-          {isEn ? 'ADME MPO Score' : 'ADME MPO 점수'}
+          {isEn ? 'ADME MPO' : 'ADME MPO 점수'}
         </text>
 
         {/* Candidates */}
@@ -83,26 +91,49 @@ export const ParetoChart: React.FC<ParetoChartProps> = ({ opt, selectedRank, onS
           const cx = xScale(c.report.physchem.saScore);
           const cy = yScale(c.report.mpoScore);
           const isSel = selectedRank === c.rank;
-          const fill = c.sourceEngine === 'MMP-Empirical' ? '#7c3aed' : c.deltaMpo >= 0 ? '#059669' : '#64748b';
+          const isCustom = c.sourceEngine === 'Custom-User';
+          const fill = isCustom
+            ? '#2563eb'
+            : c.sourceEngine === 'MMP-Empirical'
+            ? '#7c3aed'
+            : c.deltaMpo >= 0
+            ? '#059669'
+            : '#64748b';
+          const d = isSel ? 9 : 7;
           return (
             <g
-              key={c.ruleId + c.rank}
+              key={c.ruleId + '_' + c.rank}
               style={{ cursor: 'pointer' }}
               onMouseEnter={() => setHovered(c)}
               onMouseLeave={() => setHovered(null)}
               onClick={() => onSelectCandidate?.(c)}
             >
-              <circle
-                cx={cx}
-                cy={cy}
-                r={isSel ? 8.5 : 6.5}
-                fill={fill}
-                stroke={isSel ? '#0f172a' : '#ffffff'}
-                strokeWidth={isSel ? 2.4 : 1.6}
-              />
-              {c.rank <= 6 && (
-                <text x={cx + 8} y={cy - 4} fontSize={9.5} fontWeight={700} fill="#0f172a">
-                  #{c.rank}
+              {isCustom ? (
+                <polygon
+                  points={`${cx},${cy - d} ${cx + d},${cy} ${cx},${cy + d} ${cx - d},${cy}`}
+                  fill={fill}
+                  stroke={isSel ? '#0f172a' : '#ffffff'}
+                  strokeWidth={isSel ? 2.4 : 1.6}
+                />
+              ) : (
+                <circle
+                  cx={cx}
+                  cy={cy}
+                  r={isSel ? 8.2 : 6.2}
+                  fill={fill}
+                  stroke={isSel ? '#0f172a' : '#ffffff'}
+                  strokeWidth={isSel ? 2.4 : 1.5}
+                />
+              )}
+              {(isSel || isCustom || c.rank <= 5) && (
+                <text
+                  x={cx + 8}
+                  y={cy - 4}
+                  fontSize={9.5}
+                  fontWeight={700}
+                  fill={isCustom ? '#1d4ed8' : '#0f172a'}
+                >
+                  {isCustom ? `★#${c.rank}` : `#${c.rank}`}
                 </text>
               )}
             </g>
@@ -112,22 +143,25 @@ export const ParetoChart: React.FC<ParetoChartProps> = ({ opt, selectedRank, onS
         {/* Parent Star */}
         <g>
           <polygon
-            points={`${px},${py - 9} ${px + 2.8},${py - 2.8} ${px + 9},${py - 2.8} ${px + 4},${py + 1.8} ${px + 6},${py + 8.5} ${px},${py + 4.4} ${px - 6},${py + 8.5} ${px - 4},${py + 1.8} ${px - 9},${py - 2.8} ${px - 2.8},${py - 2.8}`}
+            points={`${px},${py - 8.5} ${px + 2.6},${py - 2.6} ${px + 8.5},${py - 2.6} ${px + 3.8},${py + 1.6} ${px + 5.6},${py + 8} ${px},${py + 4.2} ${px - 5.6},${py + 8} ${px - 3.8},${py + 1.6} ${px - 8.5},${py - 2.6} ${px - 2.6},${py - 2.6}`}
             fill="#e11d48"
             stroke="#9f1239"
             strokeWidth={1.2}
           />
-          <text x={px + 10} y={py + 4} fontSize={10} fontWeight={800} fill="#be123c">
+          <text x={px + 9} y={py + 4} fontSize={9.5} fontWeight={800} fill="#be123c">
             Parent ({opt.parent.mpoScore.toFixed(1)})
           </text>
         </g>
       </svg>
 
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 11, color: '#64748b', marginTop: 4, flexWrap: 'wrap', gap: 6 }}>
-        <div style={{ display: 'flex', gap: 12 }}>
-          <span>★ {isEn ? 'Parent' : '원 분자 (Parent)'}</span>
-          <span style={{ color: '#059669', fontWeight: 600 }}>● {isEn ? 'SMARTS / Site' : 'SMARTS · 부위 개선'}</span>
-          <span style={{ color: '#7c3aed', fontWeight: 600 }}>● {isEn ? 'ChEMBL MMP' : '실측 MMP 바이오아이소스터'}</span>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 10.5, color: '#64748b', marginTop: 2, flexWrap: 'wrap', gap: 6 }}>
+        <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
+          <span>★ {isEn ? 'Parent' : '원 분자'}</span>
+          <span style={{ color: '#059669', fontWeight: 600 }}>● {isEn ? 'SMARTS/Site' : 'SMARTS·부위'}</span>
+          <span style={{ color: '#7c3aed', fontWeight: 600 }}>● {isEn ? 'ChEMBL MMP' : '실측 MMP'}</span>
+          {hasCustom && (
+            <span style={{ color: '#2563eb', fontWeight: 700 }}>◆ {isEn ? 'Custom Drawn' : '직접 설계'}</span>
+          )}
         </div>
         {hovered && (
           <div style={{ fontWeight: 700, color: '#0f172a' }}>

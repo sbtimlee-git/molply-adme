@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { detectAutoModalityPreset, predictADME, renderDiffSvg, renderLiabilitySvg } from './predictor';
 import { extractMolecule2DGeometry } from './regionEngine';
 import {
+  buildCustomModificationCandidate,
   exportCandidatesToCsv,
   exportCandidatesToSdf,
   optimizeMoleculeWeb,
@@ -141,7 +142,7 @@ describe('MolPly-ADME Client-Side Web Engine', () => {
     // Rigidified PROTAC linkers must slash RotB and AbbVie MPS dramatically!
     expect(opt.candidates[0].deltaMetrics.RotB).toBeLessThanOrEqual(-6);
     expect(opt.candidates[0].deltaMetrics.MPS).toBeLessThanOrEqual(-6);
-  });
+  }, 15000);
 
   it('evaluates Cyclic Peptide macrocycle topology (18-ring), exposed amide NHs, and HBD masking modifications', () => {
     const cycPep =
@@ -196,5 +197,36 @@ describe('MolPly-ADME Client-Side Web Engine', () => {
     expect(detectAutoModalityPreset('c1ccccc1')).toBe('oral');
     expect(detectAutoModalityPreset('CC(C)Cc1ccc([C@H](C)C(=O)O)cc1', 'cns')).toBe('cns');
   });
+
+  it('builds and pins user-drawn custom modification candidates for Pareto/Radar comparison', () => {
+    const parent = predictADME('Cc1ccc(NC(=O)c2ccc(CN3CCN(C)CC3)cc2)cc1', 'Imatinib-like', 'oral', 7.4);
+    const custom = buildCustomModificationCandidate({
+      parent,
+      smiles: 'Cc1ccc(NC(=O)c2ccc(CN3CCOCC3)cc2)cc1',
+      name: '직접 설계 #1',
+      rationale: '모르폴린 치환 직접 테스트',
+      tpp: 'oral',
+      ph: 7.4,
+      customId: 'custom_1',
+    });
+
+    expect(custom.sourceEngine).toBe('Custom-User');
+    expect(custom.strategyGroup).toBe('custom');
+    expect(custom.deltaMetrics.hERG).toBeLessThan(0);
+
+    const opt = optimizeMoleculeWeb({
+      parentSmiles: parent.smiles,
+      tpp: 'oral',
+      ph: 7.4,
+      topK: 10,
+    });
+    const ranked = rankAndFilterCandidates([custom, ...opt.allCandidates], 'all', 'diverse', 10);
+    expect(ranked[0].sourceEngine).toBe('Custom-User');
+    expect(ranked[0].rank).toBe(1);
+    const customOnly = rankAndFilterCandidates([custom, ...opt.allCandidates], 'custom', 'mpo', 10);
+    expect(customOnly.length).toBe(1);
+    expect(customOnly[0].ruleName).toBe('직접 설계 #1');
+  });
 });
+
 

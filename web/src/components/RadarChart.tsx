@@ -5,6 +5,7 @@ interface RadarChartProps {
   parent: ADMEReport;
   compare?: ADMEReport | null;
   lang?: 'ko' | 'en';
+  compact?: boolean;
 }
 
 const SHORT_LABELS_KO: Record<string, [string, string]> = {
@@ -25,13 +26,14 @@ const SHORT_LABELS_EN: Record<string, [string, string]> = {
   '합성 용이성 (SA)': ['Synth. Ease', '(SA)'],
 };
 
-export const RadarChart: React.FC<RadarChartProps> = ({ parent, compare, lang = 'ko' }) => {
+export const RadarChart: React.FC<RadarChartProps> = ({ parent, compare, lang = 'ko', compact = false }) => {
   const isEn = lang === 'en';
   const SHORT_LABELS = isEn ? SHORT_LABELS_EN : SHORT_LABELS_KO;
   const keys = Object.keys(parent.axisScores);
   const cx = 230;
-  const cy = 160;
-  const radius = 88;
+  const cy = compact ? 132 : 160;
+  const radius = compact ? 74 : 88;
+  const vbH = compact ? 268 : 326;
   const n = keys.length;
 
   const pt = (idx: number, val: number): [number, number] => {
@@ -45,7 +47,10 @@ export const RadarChart: React.FC<RadarChartProps> = ({ parent, compare, lang = 
 
   return (
     <div style={{ width: '100%', display: 'flex', flexDirection: 'column', alignItems: 'center' }}>
-      <svg viewBox="0 0 460 326" style={{ width: '100%', maxWidth: '450px', height: 'auto' }}>
+      <svg
+        viewBox={`0 0 460 ${vbH}`}
+        style={{ width: '100%', maxWidth: compact ? '365px' : '450px', maxHeight: compact ? '215px' : undefined, height: 'auto' }}
+      >
         {[25, 50, 75, 100].map((lvl) => (
           <polygon
             key={lvl}
