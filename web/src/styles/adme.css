@@ -1292,8 +1292,7 @@ body,
 
 .region-svg {
   width: 100%;
-  height: auto;
-  max-height: 300px;
+  height: 290px;
   display: block;
   cursor: crosshair;
   touch-action: none;

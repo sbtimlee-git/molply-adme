@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Crosshair, Lock, RotateCcw, Sparkles } from 'lucide-react';
 import { Atom2D, extractMolecule2DGeometry } from '../adme/regionEngine';
 import { ADMEReport, RegionSelectionMode, RegionTopology } from '../adme/types';
@@ -64,7 +64,10 @@ export const MoleculeRegionSelector: React.FC<MoleculeRegionSelectorProps> = ({
   onChangeMode,
   lang = 'ko',
 }) => {
+  const wrapRef = useRef<HTMLDivElement | null>(null);
   const svgRef = useRef<SVGSVGElement | null>(null);
+  const justDraggedRef = useRef<boolean>(false);
+  const [canvasW, setCanvasW] = useState<number>(820);
   const [hoveredAtom, setHoveredAtom] = useState<number | null>(null);
   const [dragBox, setDragBox] = useState<{
     startX: number;
@@ -73,13 +76,34 @@ export const MoleculeRegionSelector: React.FC<MoleculeRegionSelectorProps> = ({
     curY: number;
     additive: boolean;
   } | null>(null);
+  const dragBoxRef = useRef(dragBox);
+  dragBoxRef.current = dragBox;
 
   const isEn = lang === 'en';
   const geo = useMemo(() => extractMolecule2DGeometry(report.smiles), [report.smiles]);
 
-  const W = 740;
-  const H = 295;
+  const H = 290;
   const PAD = 36;
+
+  // Keep SVG viewBox width synced 1:1 with the actual rendered container width (zero letterboxing)
+  useEffect(() => {
+    const el = wrapRef.current;
+    if (!el) return;
+    const updateWidth = () => {
+      const next = Math.max(360, Math.round(el.clientWidth));
+      if (next > 0) setCanvasW(next);
+    };
+    updateWidth();
+    if (typeof ResizeObserver !== 'undefined') {
+      const ro = new ResizeObserver(updateWidth);
+      ro.observe(el);
+      return () => ro.disconnect();
+    }
+    window.addEventListener('resize', updateWidth);
+    return () => window.removeEventListener('resize', updateWidth);
+  }, []);
+
+  const W = canvasW;
 
   const { scale, tx, ty } = useMemo(() => {
     const spanX = Math.max(1e-3, geo.maxX - geo.minX);
@@ -92,7 +116,7 @@ export const MoleculeRegionSelector: React.FC<MoleculeRegionSelectorProps> = ({
       tx: (x: number) => W / 2 + (x - cx) * sc,
       ty: (y: number) => H / 2 + (y - cy) * sc,
     };
-  }, [geo]);
+  }, [geo, W, H]);
 
   const selSet = useMemo(() => new Set(selectedAtoms), [selectedAtoms]);
   const anchorSet = useMemo(() => new Set(topology.anchorAtoms), [topology.anchorAtoms]);
@@ -109,15 +133,115 @@ export const MoleculeRegionSelector: React.FC<MoleculeRegionSelectorProps> = ({
     return Array.from(s).sort((a, b) => a - b);
   }, [report]);
 
-  const clientToSvg = (clientX: number, clientY: number): { x: number; y: number } => {
-    const svg = svgRef.current;
-    if (!svg) return { x: 0, y: 0 };
-    const rect = svg.getBoundingClientRect();
-    return {
-      x: ((clientX - rect.left) / Math.max(1, rect.width)) * W,
-      y: ((clientY - rect.top) / Math.max(1, rect.height)) * H,
+  // Exact browser SVG CTM coordinate transform (pixel-accurate under any aspect ratio, zoom, or DPR)
+  const clientToSvg = useCallback(
+    (clientX: number, clientY: number): { x: number; y: number } => {
+      const svg = svgRef.current;
+      if (!svg) return { x: 0, y: 0 };
+      const ctm = svg.getScreenCTM();
+      if (ctm) {
+        const pt = svg.createSVGPoint();
+        pt.x = clientX;
+        pt.y = clientY;
+        const local = pt.matrixTransform(ctm.inverse());
+        return { x: local.x, y: local.y };
+      }
+      // Exact preserveAspectRatio="xMidYMid meet" fallback
+      const rect = svg.getBoundingClientRect();
+      const s = Math.min(rect.width / W, rect.height / H);
+      const offX = (rect.width - W * s) / 2;
+      const offY = (rect.height - H * s) / 2;
+      return {
+        x: (clientX - rect.left - offX) / Math.max(1e-6, s),
+        y: (clientY - rect.top - offY) / Math.max(1e-6, s),
+      };
+    },
+    [W, H]
+  );
+
+  // Live preview of atoms inside the active drag rectangle
+  const dragPreviewSet = useMemo(() => {
+    const s = new Set<number>();
+    if (!dragBox) return s;
+    const dx = Math.abs(dragBox.curX - dragBox.startX);
+    const dy = Math.abs(dragBox.curY - dragBox.startY);
+    if (dx <= 6 && dy <= 6) return s;
+    const minX = Math.min(dragBox.startX, dragBox.curX);
+    const maxX = Math.max(dragBox.startX, dragBox.curX);
+    const minY = Math.min(dragBox.startY, dragBox.curY);
+    const maxY = Math.max(dragBox.startY, dragBox.curY);
+    for (const a of geo.atoms) {
+      const sx = tx(a.x);
+      const sy = ty(a.y);
+      if (sx >= minX && sx <= maxX && sy >= minY && sy <= maxY) {
+        s.add(a.idx);
+      }
+    }
+    return s;
+  }, [dragBox, geo.atoms, tx, ty]);
+
+  const finishDrag = useCallback(() => {
+    const box = dragBoxRef.current;
+    if (!box) return;
+    const dx = Math.abs(box.curX - box.startX);
+    const dy = Math.abs(box.curY - box.startY);
+    if (dx > 6 || dy > 6) {
+      justDraggedRef.current = true;
+      window.setTimeout(() => {
+        justDraggedRef.current = false;
+      }, 0);
+      const minX = Math.min(box.startX, box.curX);
+      const maxX = Math.max(box.startX, box.curX);
+      const minY = Math.min(box.startY, box.curY);
+      const maxY = Math.max(box.startY, box.curY);
+      const inside: number[] = [];
+      for (const a of geo.atoms) {
+        const sx = tx(a.x);
+        const sy = ty(a.y);
+        if (sx >= minX && sx <= maxX && sy >= minY && sy <= maxY) {
+          inside.push(a.idx);
+        }
+      }
+      if (inside.length > 0) {
+        if (box.additive) {
+          const merged = new Set([...selectedAtoms, ...inside]);
+          onChangeSelectedAtoms(Array.from(merged).sort((a, b) => a - b));
+        } else {
+          onChangeSelectedAtoms(inside);
+        }
+      }
+    }
+    setDragBox(null);
+  }, [geo.atoms, tx, ty, selectedAtoms, onChangeSelectedAtoms]);
+
+  // Track pointer movement & release on window while dragging so leaving canvas borders never breaks selection
+  const isDragging = dragBox !== null;
+  useEffect(() => {
+    if (!isDragging) return;
+    const onMove = (e: PointerEvent) => {
+      const pt = clientToSvg(e.clientX, e.clientY);
+      setDragBox((prev) =>
+        prev
+          ? {
+              ...prev,
+              curX: Math.max(0, Math.min(W, pt.x)),
+              curY: Math.max(0, Math.min(H, pt.y)),
+            }
+          : null
+      );
     };
-  };
+    const onUp = () => {
+      finishDrag();
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+    return () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+    };
+  }, [isDragging, clientToSvg, finishDrag, W, H]);
 
   const handlePointerDown = (e: React.PointerEvent<SVGSVGElement>) => {
     if (e.button !== 0) return;
@@ -131,43 +255,9 @@ export const MoleculeRegionSelector: React.FC<MoleculeRegionSelectorProps> = ({
     });
   };
 
-  const handlePointerMove = (e: React.PointerEvent<SVGSVGElement>) => {
-    if (!dragBox) return;
-    const pt = clientToSvg(e.clientX, e.clientY);
-    setDragBox((prev) => (prev ? { ...prev, curX: pt.x, curY: pt.y } : null));
-  };
-
-  const handlePointerUp = () => {
-    if (!dragBox) return;
-    const dx = Math.abs(dragBox.curX - dragBox.startX);
-    const dy = Math.abs(dragBox.curY - dragBox.startY);
-    if (dx > 8 || dy > 8) {
-      const minX = Math.min(dragBox.startX, dragBox.curX);
-      const maxX = Math.max(dragBox.startX, dragBox.curX);
-      const minY = Math.min(dragBox.startY, dragBox.curY);
-      const maxY = Math.max(dragBox.startY, dragBox.curY);
-      const inside: number[] = [];
-      for (const a of geo.atoms) {
-        const sx = tx(a.x);
-        const sy = ty(a.y);
-        if (sx >= minX && sx <= maxX && sy >= minY && sy <= maxY) {
-          inside.push(a.idx);
-        }
-      }
-      if (inside.length > 0) {
-        if (dragBox.additive) {
-          const merged = new Set([...selectedAtoms, ...inside]);
-          onChangeSelectedAtoms(Array.from(merged).sort((a, b) => a - b));
-        } else {
-          onChangeSelectedAtoms(inside);
-        }
-      }
-    }
-    setDragBox(null);
-  };
-
   const handleAtomClick = (e: React.MouseEvent, idx: number) => {
     e.stopPropagation();
+    if (justDraggedRef.current) return;
     if (selSet.has(idx)) {
       onChangeSelectedAtoms(selectedAtoms.filter((i) => i !== idx));
     } else {
@@ -278,17 +368,14 @@ export const MoleculeRegionSelector: React.FC<MoleculeRegionSelectorProps> = ({
       </div>
 
       <div className="mp-card-body">
-        <div className="region-canvas-wrap">
+        <div className="region-canvas-wrap" ref={wrapRef}>
           <svg
             ref={svgRef}
             viewBox={`0 0 ${W} ${H}`}
             className="region-svg"
             onPointerDown={handlePointerDown}
-            onPointerMove={handlePointerMove}
-            onPointerUp={handlePointerUp}
             onPointerLeave={() => {
               setHoveredAtom(null);
-              if (dragBox) handlePointerUp();
             }}
           >
             <defs>
@@ -341,11 +428,12 @@ export const MoleculeRegionSelector: React.FC<MoleculeRegionSelectorProps> = ({
               return null;
             })}
 
-            {/* 2. Liability Halos + Selected Atom Halos */}
+            {/* 2. Liability Halos + Selected Atom Halos + Live Drag Preview Halos */}
             {geo.atoms.map((a) => {
               const cx = tx(a.x);
               const cy = ty(a.y);
               const isSel = selSet.has(a.idx);
+              const isDragPreview = dragPreviewSet.has(a.idx);
               const isAnchor = selectionMode === 'modify' && anchorSet.has(a.idx);
               const liabColor = painsSet.has(a.idx)
                 ? '#e11d48'
@@ -357,7 +445,7 @@ export const MoleculeRegionSelector: React.FC<MoleculeRegionSelectorProps> = ({
 
               return (
                 <g key={`halo_${a.idx}`}>
-                  {showLiabilities && liabColor && !isSel && (
+                  {showLiabilities && liabColor && !isSel && !isDragPreview && (
                     <circle
                       cx={cx}
                       cy={cy}
@@ -381,14 +469,15 @@ export const MoleculeRegionSelector: React.FC<MoleculeRegionSelectorProps> = ({
                       strokeDasharray="3,2"
                     />
                   )}
-                  {isSel && (
+                  {(isSel || isDragPreview) && (
                     <circle
                       cx={cx}
                       cy={cy}
                       r={hitRadius}
                       fill={accentSoft}
                       stroke={accentColor}
-                      strokeWidth={2}
+                      strokeWidth={isDragPreview && !isSel ? 1.8 : 2}
+                      strokeDasharray={isDragPreview && !isSel ? '3,2' : undefined}
                     />
                   )}
                   {hoveredAtom === a.idx && !isSel && (
