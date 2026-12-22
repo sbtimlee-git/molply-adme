@@ -32,6 +32,16 @@ interface GraphRule {
     | { kind: 'addGroup'; anchorIdx: number; attachFragSmiles: string }
     | { kind: 'addTwoF'; anchorIdx: number }
     | { kind: 'reduceBond'; idxA: number; idxB: number }
+    | {
+        kind: 'maskTwoSites';
+        idx1: number;
+        mutate1?: number;
+        frag1: string;
+        idx2: number;
+        mutate2?: number;
+        frag2: string;
+      }
+    | { kind: 'cyclizeHepDirect'; oh1Idx: number; oh2Idx: number }
     | { kind: 'replaceRingAtom'; replaceIdx: number; attachFragSmiles: string; neighborIdxs: [number, number] };
 }
 
@@ -726,109 +736,193 @@ export const WEB_TRANSFORM_RULES: GraphRule[] = [
 ];
 
 interface ProdrugRule extends GraphRule {
-  prodrugKind: 'solubility' | 'pept1' | 'permeability' | 'protide' | 'masking';
-  bioactivationBadge: string;
+  targetGroup:
+    | 'phosphoryl'
+    | 'phosphodiester'
+    | 'cooh'
+    | 'amidine'
+    | 'hydroxamate'
+    | 'phenol'
+    | 'alcohol'
+    | 'amine'
+    | 'severe_insol';
 }
 
 /**
- * 13 Clinically Proven Prodrug Conversion Rules (Phosphoryl / POM-Phosphate / Valine PEPT1 /
- * Hemisuccinate / Carboxylate Esters / McGuigan ProTide / Carbamate), proposed automatically
- * whenever ADME bottlenecks make prodrug conversion advantageous.
+ * 24 Functional-Group-Specific Clinical Prodrug Conversion Rules:
+ * Detects ADME-liable functional groups PRESENT in the molecule (phosphoryl/phosphonate -PO3H2,
+ * phosphodiester, carboxylic acid -COOH, amidine, hydroxamic acid, phenol, alcohol, basic amine)
+ * and proposes their clinically validated prodrug forms!
  */
 export const PRODRUG_TRANSFORM_RULES: ProdrugRule[] = [
+  // ---- 1. Phosphoryl / Phosphonate / Phosphate (-P(=O)(OH)2, pH 7.4 charge -2) ----
   {
-    id: 'prodrug_aliph_oh_phosphate',
-    name: '[프로드럭] 알코올 -OH → 인산 에스터 (-OPO3H2)',
-    category: 'solubility',
-    strategyTag: '인산 프로드럭 (ALP 활성화)',
-    strategyGroup: 'prodrug',
-    sourceEngine: 'SMARTS',
-    prodrugKind: 'solubility',
-    bioactivationBadge: '💊 인산 프로드럭 · ALP 활성화',
-    rationale:
-      'Fosamprenavir·Prednisolone phosphate 전략: -OH를 pH 7.4 이가음이온 인산 모노에스터로 전환해 수용해도를 100~10,000배 높이며, 장/혈장 Alkaline Phosphatase(ALP)가 즉시 활성 원 약물로 방출합니다.',
-    matchSmarts: '[CX4][OX2H1]',
-    op: { kind: 'addGroup', anchorIdx: 1, attachFragSmiles: '[U]P(=O)(O)O' },
-  },
-  {
-    id: 'prodrug_phenol_oh_phosphate',
-    name: '[프로드럭] 페놀 -OH → 인산 에스터 (-OPO3H2)',
-    category: 'solubility',
-    strategyTag: '페놀 인산 프로드럭 (ALP)',
-    strategyGroup: 'prodrug',
-    sourceEngine: 'SMARTS',
-    prodrugKind: 'solubility',
-    bioactivationBadge: '💊 인산 프로드럭 · ALP 활성화',
-    rationale:
-      'Etoposide phosphate·Combretastatin A-4P 전략: 페놀 -OH를 인산 에스터로 전환해 수용해도를 극대화하고 초회통과 글루쿠론산 포합을 회피하며, 체내 ALP 효소가 활성 페놀을 방출합니다.',
-    matchSmarts: '[c][OX2H1]',
-    op: { kind: 'addGroup', anchorIdx: 1, attachFragSmiles: '[U]P(=O)(O)O' },
-  },
-  {
-    id: 'prodrug_aliph_oh_pom_phosphate',
-    name: '[프로드럭] 알코올 -OH → 포스포노옥시메틸 (-OCH2OPO3H2)',
-    category: 'solubility',
-    strategyTag: 'POM-인산 프로드럭 (ALP)',
-    strategyGroup: 'prodrug',
-    sourceEngine: 'SMARTS',
-    prodrugKind: 'solubility',
-    bioactivationBadge: '💊 POM-인산 · ALP 자발 방출',
-    rationale:
-      'Fosfluconazole·Fospropofol 전략: 입체 장애가 큰 2차/3차 알코올도 -CH2- 스페이서를 두어 ALP 효소 접근성을 확보하고, 탈인산화 후 자발적으로 활성 원 약물을 방출합니다.',
-    matchSmarts: '[CX4][OX2H1]',
-    op: { kind: 'addGroup', anchorIdx: 1, attachFragSmiles: '[U]COP(=O)(O)O' },
-  },
-  {
-    id: 'prodrug_amide_nh_pom_phosphate',
-    name: '[프로드럭] 아마이드 NH → N-포스포노옥시메틸 (-NCH2OPO3H2)',
-    category: 'solubility',
-    strategyTag: 'N-인산옥시메틸 프로드럭 (ALP)',
-    strategyGroup: 'prodrug',
-    sourceEngine: 'SMARTS',
-    prodrugKind: 'solubility',
-    bioactivationBadge: '💊 N-POM 인산 · ALP 활성화',
-    rationale:
-      'Fosphenytoin·Fostemsavir 전략: -OH가 없거나 난용성인 아마이드/펩타이드 약물의 NH에 인산옥시메틸기를 도입해 수용해도를 획기적으로 높이고 ALP 효소 절단으로 원 약물을 방출합니다.',
-    matchSmarts: '[#6](=O)[NH1][#6]',
-    op: { kind: 'addGroup', anchorIdx: 2, attachFragSmiles: '[U]COP(=O)(O)O' },
-  },
-  {
-    id: 'prodrug_oh_valine_ester',
-    name: '[프로드럭] 알코올 -OH → L-발린 에스터 (PEPT1 표적)',
+    id: 'prodrug_phos_bis_poc',
+    name: '[프로드럭 · 인산기] Bis-POC (Tenofovir disoproxil · TDF형)',
     category: 'permeability',
-    strategyTag: '발린 에스터 (PEPT1 능동수송)',
+    strategyTag: 'Bis-POC (TDF형 · 전하 −2→0)',
     strategyGroup: 'prodrug',
     sourceEngine: 'SMARTS',
-    prodrugKind: 'pept1',
-    bioactivationBadge: '💊 PEPT1 아미노산 프로드럭',
+    targetGroup: 'phosphoryl',
     rationale:
-      'Valacyclovir·Valganciclovir 전략: 이온화 가능한 α-아미노산(L-Val) 에스터를 도입해 수용해도와 소장 PEPT1 능동 수송체 흡수를 동시에 높이며 체내 에스터라제가 원 약물로 활성화합니다.',
-    matchSmarts: '[CX4][OX2H1]',
-    op: { kind: 'addGroup', anchorIdx: 1, attachFragSmiles: '[U]C(=O)[C@H](N)C(C)C' },
+      'Tenofovir disoproxil(TDF) 전략: 인산/포스포네이트기(-PO3H2)의 이가음이온 전하(−2)를 2개의 이소프로필옥시카보닐옥시메틸(POC) 카보네이트로 완전 중화해 경구 흡수를 극대화하며 장/혈장 에스터라제(CES2)·포스포디에스터라제로 활성 모체를 방출합니다.',
+    matchSmarts: '[PX4](=O)([OX2H1])[OX2H1]',
+    op: {
+      kind: 'maskTwoSites',
+      idx1: 2,
+      frag1: '[U]COC(=O)OC(C)C',
+      idx2: 3,
+      frag2: '[U]COC(=O)OC(C)C',
+    },
   },
   {
-    id: 'prodrug_oh_hemisuccinate',
-    name: '[프로드럭] 알코올 -OH → 헤미석시네이트 (-OC(=O)CH2CH2COOH)',
-    category: 'solubility',
-    strategyTag: '헤미석시네이트 (가용화·IV)',
+    id: 'prodrug_phos_protide',
+    name: '[프로드럭 · 인산기] ProTide 아릴 포스포르아미데이트 (TAF형)',
+    category: 'permeability',
+    strategyTag: 'ProTide (TAF형 · 세포내 전달)',
     strategyGroup: 'prodrug',
     sourceEngine: 'SMARTS',
-    prodrugKind: 'solubility',
-    bioactivationBadge: '💊 석시네이트 · 에스터라제 활성화',
+    targetGroup: 'phosphoryl',
     rationale:
-      'Methylprednisolone sodium succinate 전략: pH 7.4에서 이온화되는 카복실산 스페이서를 도입해 수용성 제형화·주사제/경구 용해도를 높이고 혈장 에스터라제로 활성형을 방출합니다.',
-    matchSmarts: '[CX4][OX2H1]',
-    op: { kind: 'addGroup', anchorIdx: 1, attachFragSmiles: '[U]C(=O)CCC(=O)O' },
+      'Tenofovir alafenamide(TAF)·Sofosbuvir(McGuigan ProTide) 전략: 인산기(-PO3H2)를 중성 페닐옥시 + L-Ala 이소프로필 에스터 포스포르아미데이트로 변환해 높은 세포막 투과도를 확보하고, 표적 세포 내부에서 CES1/CatA·HINT1으로 활성 인산/포스포네이트를 선택 방출합니다.',
+    matchSmarts: '[PX4](=O)([OX2H1])[OX2H1]',
+    op: {
+      kind: 'maskTwoSites',
+      idx1: 2,
+      frag1: '[U]c1ccccc1',
+      idx2: 3,
+      mutate2: 7,
+      frag2: '[U][C@H](C)C(=O)OC(C)C',
+    },
   },
+  {
+    id: 'prodrug_phos_bis_pom',
+    name: '[프로드럭 · 인산기] Bis-POM (Adefovir dipivoxil형)',
+    category: 'permeability',
+    strategyTag: 'Bis-POM (Dipivoxil형 · CES)',
+    strategyGroup: 'prodrug',
+    sourceEngine: 'SMARTS',
+    targetGroup: 'phosphoryl',
+    rationale:
+      'Adefovir dipivoxil 전략: 비차폐 인산/포스포네이트기를 2개의 피발로일옥시메틸(POM) 에스터로 마스킹해 중성 지용성 분자로 변환(전하 −2→0), 경구 생체이용률을 극적으로 높인 뒤 에스터라제로 모체 인산기를 방출합니다.',
+    matchSmarts: '[PX4](=O)([OX2H1])[OX2H1]',
+    op: {
+      kind: 'maskTwoSites',
+      idx1: 2,
+      frag1: '[U]COC(=O)C(C)(C)C',
+      idx2: 3,
+      frag2: '[U]COC(=O)C(C)(C)C',
+    },
+  },
+  {
+    id: 'prodrug_phos_bis_sate',
+    name: '[프로드럭 · 인산기] Bis-SATE (S-아실-2-티오에틸 · 포름알데히드無)',
+    category: 'permeability',
+    strategyTag: 'Bis-SATE (세포내 에스터라제)',
+    strategyGroup: 'prodrug',
+    sourceEngine: 'SMARTS',
+    targetGroup: 'phosphoryl',
+    rationale:
+      'Bis-SATE 전략: POM/POC와 달리 분해 시 포름알데히드를 생성하지 않고, 세포내 에스터라제가 티오에스터를 절단하면 에피설파이드 이탈을 통해 중성 전구체로부터 활성 인산/포스포네이트를 깔끔하게 방출합니다.',
+    matchSmarts: '[PX4](=O)([OX2H1])[OX2H1]',
+    op: {
+      kind: 'maskTwoSites',
+      idx1: 2,
+      frag1: '[U]CCSC(=O)C(C)(C)C',
+      idx2: 3,
+      frag2: '[U]CCSC(=O)C(C)(C)C',
+    },
+  },
+  {
+    id: 'prodrug_phos_hepdirect',
+    name: '[프로드럭 · 인산기] HepDirect 환형 프로드럭 (간 표적 CYP3A4)',
+    category: 'permeability',
+    strategyTag: 'HepDirect (간 표적 환형)',
+    strategyGroup: 'prodrug',
+    sourceEngine: 'SMARTS',
+    targetGroup: 'phosphoryl',
+    rationale:
+      'Pradefovir(HepDirect) 전략: 인산기 2개 OH를 6원 1-(3-클로로페닐)-1,3-프로파닐 환형 에스터로 묶어 혈장 안정성과 막 투과도를 높이고, 간세포 내 CYP3A4 산화·β-제거 반응으로 간 조직에 선택적으로 모체 인산기를 방출합니다.',
+    matchSmarts: '[PX4](=O)([OX2H1])[OX2H1]',
+    op: { kind: 'cyclizeHepDirect', oh1Idx: 2, oh2Idx: 3 },
+  },
+  {
+    id: 'prodrug_phos_diethyl',
+    name: '[프로드럭 · 인산기] 디에틸 에스터 (-P(=O)(OEt)2 · 경량 중화)',
+    category: 'permeability',
+    strategyTag: '디에틸 에스터 (경량 마스킹)',
+    strategyGroup: 'prodrug',
+    sourceEngine: 'SMARTS',
+    targetGroup: 'phosphoryl',
+    rationale:
+      '인산/포스포네이트기를 최소 분자량 증가(+56 Da)로 중성화하는 디에틸 에스터 마스킹입니다. 지용성·MW 부담을 최소화하면서 수동 막 투과도를 개선합니다.',
+    matchSmarts: '[PX4](=O)([OX2H1])[OX2H1]',
+    op: {
+      kind: 'maskTwoSites',
+      idx1: 2,
+      frag1: '[U]CC',
+      idx2: 3,
+      frag2: '[U]CC',
+    },
+  },
+  {
+    id: 'prodrug_phos_bis_ala',
+    name: '[프로드럭 · 인산기] Bis-L-Ala 아미데이트 (-P(=O)(NH-Ala-Et)2)',
+    category: 'permeability',
+    strategyTag: 'Bis-아미데이트 (페놀 미생성)',
+    strategyGroup: 'prodrug',
+    sourceEngine: 'SMARTS',
+    targetGroup: 'phosphoryl',
+    rationale:
+      '대칭형 Bis-L-알라닌 에틸 에스터 포스포노아미데이트로, ProTide의 페놀 방출 없이 중성 막 투과와 세포내 효소 활성화(카복실에스터라제·아미다제)를 달성합니다.',
+    matchSmarts: '[PX4](=O)([OX2H1])[OX2H1]',
+    op: {
+      kind: 'maskTwoSites',
+      idx1: 2,
+      mutate1: 7,
+      frag1: '[U][C@H](C)C(=O)OCC',
+      idx2: 3,
+      mutate2: 7,
+      frag2: '[U][C@H](C)C(=O)OCC',
+    },
+  },
+
+  // ---- 2. Phosphodiester (-P(=O)(OR)(OH), single free P-OH, charge -1) ----
+  {
+    id: 'prodrug_phosphodiester_pom',
+    name: '[프로드럭 · 인산디에스터] 모노-POM 에스터 (전하 −1→0)',
+    category: 'permeability',
+    strategyTag: '모노-POM (CES 활성화)',
+    strategyGroup: 'prodrug',
+    sourceEngine: 'SMARTS',
+    targetGroup: 'phosphodiester',
+    rationale:
+      '단일 비차폐 P-OH 음이온을 피발로일옥시메틸(POM) 에스터로 중화해 세포막 투과도를 높이고 에스터라제로 활성 디에스터를 방출합니다.',
+    matchSmarts: 'P(=O)([OX2H1])O[#6]',
+    op: { kind: 'addGroup', anchorIdx: 2, attachFragSmiles: '[U]COC(=O)C(C)(C)C' },
+  },
+  {
+    id: 'prodrug_phosphodiester_et',
+    name: '[프로드럭 · 인산디에스터] 모노-에틸 에스터 (전하 −1→0)',
+    category: 'permeability',
+    strategyTag: '모노-에틸 에스터 (중화)',
+    strategyGroup: 'prodrug',
+    sourceEngine: 'SMARTS',
+    targetGroup: 'phosphodiester',
+    rationale: '인산 디에스터의 단일 음이온을 에틸 에스터로 중화해 수동 막 투과도를 개선합니다.',
+    matchSmarts: 'P(=O)([OX2H1])O[#6]',
+    op: { kind: 'addGroup', anchorIdx: 2, attachFragSmiles: '[U]CC' },
+  },
+
+  // ---- 3. Carboxylic Acid (-COOH, pH 7.4 charge -1) ----
   {
     id: 'prodrug_cooh_ethyl_ester',
-    name: '[프로드럭] 카복실산(-COOH) → 에틸 에스터 (-COOEt)',
+    name: '[프로드럭 · 카복실산] 에틸 에스터 (-COOEt · Enalapril형)',
     category: 'permeability',
     strategyTag: '에틸 에스터 (CES 활성화)',
     strategyGroup: 'prodrug',
     sourceEngine: 'SMARTS',
-    prodrugKind: 'permeability',
-    bioactivationBadge: '💊 에스터 프로드럭 · CES 활성화',
+    targetGroup: 'cooh',
     rationale:
       'Enalapril·Oseltamivir 전략: pH 7.4 음이온(-COO-)을 중성 에틸 에스터로 마스킹해 장·세포 수동 막 투과도를 크게 높이며 간 카복실에스터라제(CES1/2)가 활성 산으로 방출합니다.',
     matchSmarts: '[#6]C(=O)[OX2H1]',
@@ -836,13 +930,12 @@ export const PRODRUG_TRANSFORM_RULES: ProdrugRule[] = [
   },
   {
     id: 'prodrug_cooh_isopropyl_ester',
-    name: '[프로드럭] 카복실산(-COOH) → 이소프로필 에스터 (-COOiPr)',
+    name: '[프로드럭 · 카복실산] 이소프로필 에스터 (-COOiPr · 장내 안정↑)',
     category: 'permeability',
     strategyTag: '이소프로필 에스터 (CES)',
     strategyGroup: 'prodrug',
     sourceEngine: 'SMARTS',
-    prodrugKind: 'permeability',
-    bioactivationBadge: '💊 에스터 프로드럭 · 장내 안정↑',
+    targetGroup: 'cooh',
     rationale:
       '분지형 이소프로필 에스터는 장내 조기 가수분해를 억제하면서 카복실산 음전하를 마스킹해 높은 경구 흡수율과 조직 투과도를 제공합니다.',
     matchSmarts: '[#6]C(=O)[OX2H1]',
@@ -850,79 +943,191 @@ export const PRODRUG_TRANSFORM_RULES: ProdrugRule[] = [
   },
   {
     id: 'prodrug_cooh_pom_ester',
-    name: '[프로드럭] 카복실산(-COOH) → POM 에스터 (-COOCH2OCOtBu)',
+    name: '[프로드럭 · 카복실산] POM 이중 에스터 (-COOCH2OCOtBu)',
     category: 'permeability',
-    strategyTag: 'POM 이중 에스터 (고투과)',
+    strategyTag: 'POM 이중 에스터 (Pivampicillin형)',
     strategyGroup: 'prodrug',
     sourceEngine: 'SMARTS',
-    prodrugKind: 'permeability',
-    bioactivationBadge: '💊 POM 이중 에스터 프로드럭',
+    targetGroup: 'cooh',
     rationale:
-      'Pivampicillin·Adefovir dipivoxil 전략: 입체 장애가 큰 카복실산에도 말단 피발레이트가 에스터라제에 의해 절단된 뒤 자발적으로 활성 카복실산을 신속 방출합니다.',
+      'Pivampicillin 전략: 입체 장애가 큰 카복실산에도 말단 피발레이트가 에스터라제에 의해 절단된 뒤 자발적으로 활성 카복실산을 신속 방출합니다.',
     matchSmarts: '[#6]C(=O)[OX2H1]',
     op: { kind: 'addGroup', anchorIdx: 3, attachFragSmiles: '[U]COC(=O)C(C)(C)C' },
   },
   {
-    id: 'prodrug_oh_protide',
-    name: '[프로드럭] 알코올 -OH → McGuigan ProTide 포스포르아미데이트',
+    id: 'prodrug_cooh_medoxomil',
+    name: '[프로드럭 · 카복실산] 메독소밀 에스터 (Olmesartan형)',
     category: 'permeability',
-    strategyTag: 'ProTide (세포내 일인산 전달)',
+    strategyTag: '메독소밀 에스터 (장내 신속 활성화)',
     strategyGroup: 'prodrug',
     sourceEngine: 'SMARTS',
-    prodrugKind: 'protide',
-    bioactivationBadge: '💊 ProTide · 세포내 CES1/HINT1',
+    targetGroup: 'cooh',
     rationale:
-      'Sofosbuvir·Remdesivir·TAF(McGuigan ProTide) 전략: 중성 지용성 아릴 포스포르아미데이트로 세포막을 수동 통과한 뒤 세포내 CES1/CatA·HINT1이 활성 일인산체를 직접 방출합니다.',
-    matchSmarts: '[CX4][OX2H1]',
-    op: { kind: 'addGroup', anchorIdx: 1, attachFragSmiles: '[U]P(=O)(Oc1ccccc1)N[C@H](C)C(=O)OC(C)C' },
+      'Olmesartan·Azilsartan medoxomil 전략: 환형 다이옥솔론(Medoxomil) 에스터로 카복실산 음전하를 중화해 경구 흡수율을 높이며 흡수 직후 파라옥소나제/에스터라제로 신속히 모체 산을 방출합니다.',
+    matchSmarts: '[#6]C(=O)[OX2H1]',
+    op: { kind: 'addGroup', anchorIdx: 3, attachFragSmiles: '[U]Cc1oc(=O)oc1C' },
+  },
+
+  // ---- 4. Amidine (-C(=NH)NH2, pKa ~12 permanent cation +1) ----
+  {
+    id: 'prodrug_amidine_amidoxime',
+    name: '[프로드럭 · 아미딘] 아미독심 (-C(=NOH)NH2 · Ximelagatran형)',
+    category: 'permeability',
+    strategyTag: '아미독심 (pKa 12→5 · mARC 환원)',
+    strategyGroup: 'prodrug',
+    sourceEngine: 'SMARTS',
+    targetGroup: 'amidine',
+    rationale:
+      'Ximelagatran·Pafuramidine 전략: 강염기성 아미딘(pKa ~12, 영구 양이온)을 아미독심(pKa ~5, 중성)으로 변환해 경구 흡수를 극적으로 높이며 간 mARC/CYP 환원효소가 활성 아미딘으로 재생합니다.',
+    matchSmarts: '[CX3](=[NH1])[NH2]',
+    op: { kind: 'addGroup', anchorIdx: 1, attachFragSmiles: '[U]O' },
   },
   {
-    id: 'prodrug_aliph_oh_isobutyryl_ester',
-    name: '[프로드럭] 알코올 -OH → 이소부티릴 에스터 (-OC(=O)iPr)',
+    id: 'prodrug_amidine_carbamate',
+    name: '[프로드럭 · 아미딘] 에톡시카보닐 카바메이트 (Dabigatran형)',
     category: 'permeability',
-    strategyTag: '아실 에스터 (HBD·포합 차단)',
+    strategyTag: 'N-카바메이트 (CES 활성화)',
     strategyGroup: 'prodrug',
     sourceEngine: 'SMARTS',
-    prodrugKind: 'permeability',
-    bioactivationBadge: '💊 아실 에스터 · CES 활성화',
+    targetGroup: 'amidine',
+    rationale:
+      'Dabigatran etexilate 전략: 아미딘의 강한 염기성을 에틸 카바메이트로 마스킹해 중성 수동 막 투과를 가능하게 하며, 흡수 후 간 에스터라제가 활성 아미딘으로 방출합니다.',
+    matchSmarts: '[CX3](=[NH1])[NH2]',
+    op: { kind: 'addGroup', anchorIdx: 1, attachFragSmiles: '[U]C(=O)OCC' },
+  },
+
+  // ---- 5. Hydroxamic Acid (-CONHOH, rapid UGT glucuronidation) ----
+  {
+    id: 'prodrug_hydroxamate_isobutyryl',
+    name: '[프로드럭 · 하이드록삼산] O-이소부티릴 하이드록사메이트',
+    category: 'metabolism',
+    strategyTag: 'O-아실 마스킹 (포합·가수분해 차단)',
+    strategyGroup: 'prodrug',
+    sourceEngine: 'SMARTS',
+    targetGroup: 'hydroxamate',
+    rationale:
+      'HDAC/MMP 저해제의 하이드록삼산(-CONHOH)은 빠른 글루쿠론산 포합과 가수분해로 반감기가 짧습니다. O-이소부티릴 에스터로 일시 차폐해 경구 노출을 높이고 체내 에스터라제로 활성화합니다.',
+    matchSmarts: 'C(=O)[NH1][OX2H1]',
+    op: { kind: 'addGroup', anchorIdx: 3, attachFragSmiles: '[U]C(=O)C(C)C' },
+  },
+
+  // ---- 6. Phenol (Ar-OH, Phase II glucuronidation / sulfation masking) ----
+  {
+    id: 'prodrug_phenol_isobutyryl',
+    name: '[프로드럭 · 페놀] 이소부티릴 에스터 (-OC(=O)iPr · 포합 차단)',
+    category: 'permeability',
+    strategyTag: '페놀 에스터 (CES · 포합 차단)',
+    strategyGroup: 'prodrug',
+    sourceEngine: 'SMARTS',
+    targetGroup: 'phenol',
+    rationale:
+      '페놀 -OH의 빠른 1차 통과 글루쿠론산/황산 포합 대사와 HBD를 이소부티릴 에스터로 마스킹해 경구 생체이용률과 막 투과도를 높이며 체내 에스터라제가 모체 페놀을 방출합니다.',
+    matchSmarts: '[c][OX2H1]',
+    op: { kind: 'addGroup', anchorIdx: 1, attachFragSmiles: '[U]C(=O)C(C)C' },
+  },
+  {
+    id: 'prodrug_phenol_carbamate',
+    name: '[프로드럭 · 페놀] 디메틸카바메이트 (-OC(=O)NMe2 · Bambuterol형)',
+    category: 'metabolism',
+    strategyTag: '페놀 카바메이트 (지속 방출)',
+    strategyGroup: 'prodrug',
+    sourceEngine: 'SMARTS',
+    targetGroup: 'phenol',
+    rationale:
+      'Bambuterol 전략: 페놀 -OH를 N,N-디메틸카바메이트로 보호해 장/간 초회통과 대사를 강력히 차단하고 혈장 부티릴콜린에스터라제(BChE)로 서서히 활성형을 방출해 반감기를 연장합니다.',
+    matchSmarts: '[c][OX2H1]',
+    op: { kind: 'addGroup', anchorIdx: 1, attachFragSmiles: '[U]C(=O)N(C)C' },
+  },
+
+  // ---- 7. Aliphatic Alcohol (R-OH, PEPT1 active uptake & HBD masking) ----
+  {
+    id: 'prodrug_oh_valine_ester',
+    name: '[프로드럭 · 알코올] L-발린 에스터 (PEPT1 · Valacyclovir형)',
+    category: 'permeability',
+    strategyTag: '발린 에스터 (PEPT1 능동수송)',
+    strategyGroup: 'prodrug',
+    sourceEngine: 'SMARTS',
+    targetGroup: 'alcohol',
+    rationale:
+      'Valacyclovir·Valganciclovir 전략: 알코올 -OH에 L-발린 에스터를 도입해 소장 PEPT1 능동 수송체를 통한 경구 흡수와 수용해도를 동시에 개선하며 체내 에스터라제가 원 약물로 활성화합니다.',
+    matchSmarts: '[CX4][OX2H1]',
+    op: { kind: 'addGroup', anchorIdx: 1, attachFragSmiles: '[U]C(=O)[C@H](N)C(C)C' },
+  },
+  {
+    id: 'prodrug_aliph_oh_isobutyryl',
+    name: '[프로드럭 · 알코올] 이소부티릴 에스터 (-OC(=O)iPr · Molnupiravir형)',
+    category: 'permeability',
+    strategyTag: '아실 에스터 (HBD 마스킹 · CES)',
+    strategyGroup: 'prodrug',
+    sourceEngine: 'SMARTS',
+    targetGroup: 'alcohol',
     rationale:
       'Molnupiravir 전략: 극성 알코올 -OH를 이소부티릴 에스터로 일시 마스킹해 HBD/TPSA를 줄이고 경구 막 투과도를 높인 뒤 에스터라제로 원 약물을 방출합니다.',
     matchSmarts: '[CX4][OX2H1]',
     op: { kind: 'addGroup', anchorIdx: 1, attachFragSmiles: '[U]C(=O)C(C)C' },
   },
-  {
-    id: 'prodrug_phenol_oh_isobutyryl_ester',
-    name: '[프로드럭] 페놀 -OH → 아실 에스터 (-OC(=O)iPr · 포합 차단)',
-    category: 'permeability',
-    strategyTag: '페놀 에스터 (포합·HBD 차단)',
-    strategyGroup: 'prodrug',
-    sourceEngine: 'SMARTS',
-    prodrugKind: 'permeability',
-    bioactivationBadge: '💊 페놀 에스터 · CES 활성화',
-    rationale:
-      '페놀 -OH의 빠른 1차 통과 글루쿠론산/황산 포합과 HBD를 에스터 프로드럭으로 마스킹해 경구 흡수율과 투과도를 개선합니다.',
-    matchSmarts: '[c][OX2H1]',
-    op: { kind: 'addGroup', anchorIdx: 1, attachFragSmiles: '[U]C(=O)C(C)C' },
-  },
+
+  // ---- 8. Basic Primary Amine (R-NH2, basicity / first-pass masking) ----
   {
     id: 'prodrug_amine_ethyl_carbamate',
-    name: '[프로드럭] 1차 아민(-NH2) → 에틸 카바메이트 (-NHCOOEt)',
+    name: '[프로드럭 · 1차 아민] 에틸 카바메이트 (-NHCOOEt · Capecitabine형)',
     category: 'herg',
-    strategyTag: '카바메이트 프로드럭 (염기성 마스킹)',
+    strategyTag: '카바메이트 (염기성 마스킹)',
     strategyGroup: 'prodrug',
     sourceEngine: 'SMARTS',
-    prodrugKind: 'masking',
-    bioactivationBadge: '💊 카바메이트 · 생체내 활성화',
+    targetGroup: 'amine',
     rationale:
-      'Capecitabine·Dabigatran etexilate 전략: 강염기성 1차 아민을 중성 에틸 카바메이트로 마스킹해 hERG·초회통과 대사 부담을 줄이고 경구 투과도를 높입니다.',
+      'Capecitabine·Dabigatran 전략: 강염기성 1차 아민을 중성 에틸 카바메이트로 마스킹해 hERG·초회통과 대사 부담을 줄이고 경구 투과도를 높입니다.',
     matchSmarts: '[CX4][NH2]',
     op: { kind: 'addGroup', anchorIdx: 1, attachFragSmiles: '[U]C(=O)OCC' },
+  },
+  {
+    id: 'prodrug_amine_glycine_amide',
+    name: '[프로드럭 · 1차 아민] 글리신 아마이드 (Midodrine형 · 아미노펩티다제)',
+    category: 'permeability',
+    strategyTag: '글리신 아마이드 (아미노펩티다제)',
+    strategyGroup: 'prodrug',
+    sourceEngine: 'SMARTS',
+    targetGroup: 'amine',
+    rationale:
+      'Midodrine 전략: 1차 아민을 글리신 아마이드 프로드럭으로 전환해 장 흡수 및 초회통과 대사 안정성을 개선하고 체내 아미노펩티다제가 활성 아민을 방출합니다.',
+    matchSmarts: '[CX4][NH2]',
+    op: { kind: 'addGroup', anchorIdx: 1, attachFragSmiles: '[U]C(=O)CN' },
+  },
+
+  // ---- 9. Severe Insolubility Auxiliary (ONLY when LogS < -4.2 or High-Solubility/IV TPP & no existing phosphoryl) ----
+  {
+    id: 'prodrug_insol_oh_hemisuccinate',
+    name: '[프로드럭 · 난용성 -OH] 헤미석시네이트 (-OC(=O)CH2CH2COOH · IV/가용화)',
+    category: 'solubility',
+    strategyTag: '헤미석시네이트 (난용성 가용화)',
+    strategyGroup: 'prodrug',
+    sourceEngine: 'SMARTS',
+    targetGroup: 'severe_insol',
+    rationale:
+      'Methylprednisolone succinate 전략: 극심한 난용성 알코올 약물에 pH 7.4 이온화 카복실산 스페이서를 도입해 수용성 제형화를 가능하게 하며 혈장 에스터라제로 활성형을 방출합니다.',
+    matchSmarts: '[CX4][OX2H1]',
+    op: { kind: 'addGroup', anchorIdx: 1, attachFragSmiles: '[U]C(=O)CCC(=O)O' },
+  },
+  {
+    id: 'prodrug_insol_oh_phosphate',
+    name: '[프로드럭 · 난용성 -OH] 인산 모노에스터 (-OPO3H2 · Fosamprenavir형)',
+    category: 'solubility',
+    strategyTag: '인산 가용화 프로드럭 (ALP 활성화)',
+    strategyGroup: 'prodrug',
+    sourceEngine: 'SMARTS',
+    targetGroup: 'severe_insol',
+    rationale:
+      'Fosamprenavir·Prednisolone phosphate 전략: 수용해도가 극도로 낮은(LogS < −4.2) 알코올 약물에 한해 인산 모노에스터를 도입해 용해도를 극대화하고 장/혈장 ALP 효소로 활성형을 방출합니다.',
+    matchSmarts: '[CX4][OX2H1]',
+    op: { kind: 'addGroup', anchorIdx: 1, attachFragSmiles: '[U]P(=O)(O)O' },
   },
 ];
 
 function isProdrugRuleAdvantageous(
   rule: ProdrugRule,
   parent: ADMEReport,
+  parentMol: OCL.Molecule,
   tpp: TargetProfilePreset,
   bro5: boolean
 ): boolean {
@@ -930,22 +1135,31 @@ function isProdrugRuleAdvantageous(
   const logS = parent.endpoints.solubility_logs.value;
   const caco2 = parent.endpoints.caco2.value;
   const hasIssue = (k: BottleneckKey) => parent.issues.some((i) => i.bottleneckKey === k);
+  const hasDianionPhosphoryl = findSmartsMatches(parentMol, '[PX4](=O)([OX2H1])[OX2H1]').length > 0;
 
-  if (rule.prodrugKind === 'solubility') {
-    return logS < -2.6 || p.clogp > 2.4 || tpp === 'high_solubility' || bro5 || hasIssue('solubility') || hasIssue('lipophilicity');
+  // Mandatory prodrug-target functional groups: ALWAYS advantageous whenever present!
+  if (rule.targetGroup === 'phosphoryl') return true;
+  if (rule.targetGroup === 'phosphodiester') return !hasDianionPhosphoryl;
+  if (rule.targetGroup === 'amidine') return true;
+  if (rule.targetGroup === 'hydroxamate') return true;
+  if (rule.targetGroup === 'cooh') {
+    return p.netChargePh74 < 0 || caco2 < -5.0 || tpp === 'cns' || bro5 || hasIssue('permeability') || hasIssue('bbb');
   }
-  if (rule.prodrugKind === 'pept1') {
-    // Valacyclovir/PEPT1 prodrugs help BOTH low-solubility AND polar/low-permeability alcohol drugs!
-    return logS < -2.6 || caco2 < -5.1 || p.tpsa >= 85 || p.hbd >= 3 || tpp === 'high_solubility' || bro5 || hasIssue('solubility') || hasIssue('permeability');
+  if (rule.targetGroup === 'phenol') {
+    // Recommend phenol masking when permeability, HBD, first-pass metabolism, or bRo5 is relevant
+    return caco2 < -5.15 || p.hbd >= 3 || p.tpsa >= 85 || bro5 || hasIssue('permeability') || hasIssue('metabolism') || hasIssue('hbd_masking');
   }
-  if (rule.prodrugKind === 'permeability') {
-    return p.netChargePh74 < 0 || caco2 < -5.15 || p.hbd >= 3 || p.tpsa >= 90 || tpp === 'cns' || bro5 || hasIssue('permeability') || hasIssue('bbb') || hasIssue('hbd_masking');
+  if (rule.targetGroup === 'alcohol') {
+    // Avoid attaching alcohol esters onto a molecule whose primary bottleneck is an unmasked phosphoryl group
+    if (hasDianionPhosphoryl) return false;
+    return caco2 < -5.1 || p.tpsa >= 85 || p.hbd >= 3 || logS < -3.4 || bro5 || hasIssue('permeability') || hasIssue('solubility');
   }
-  if (rule.prodrugKind === 'protide') {
-    return caco2 < -5.1 || p.tpsa >= 85 || p.hbd >= 3 || p.clogp < 2.2 || hasIssue('permeability');
+  if (rule.targetGroup === 'amine') {
+    if (hasDianionPhosphoryl) return false;
+    return p.netChargePh74 > 0 || parent.endpoints.herg.value >= 0.32 || hasIssue('herg') || hasIssue('permeability');
   }
-  // 'masking' (carbamate for basic amines)
-  return p.netChargePh74 > 0 || parent.endpoints.herg.value >= 0.32 || hasIssue('herg') || hasIssue('alerts') || hasIssue('permeability');
+  // 'severe_insol': ONLY when genuinely very insoluble (LogS < -4.2) or High-Solubility/IV TPP, and NOT already phosphorylated
+  return !hasDianionPhosphoryl && (logS < -4.2 || tpp === 'high_solubility');
 }
 
 function inferStrategyGroup(rule: GraphRule): Exclude<ModificationStrategyGroup, 'all'> {
@@ -1025,6 +1239,10 @@ function applyRule(
       touchedAtoms.push(match[rule.op.anchorIdx]);
     } else if (rule.op.kind === 'reduceBond') {
       touchedAtoms.push(match[rule.op.idxA], match[rule.op.idxB]);
+    } else if (rule.op.kind === 'maskTwoSites') {
+      touchedAtoms.push(match[0], match[rule.op.idx1], match[rule.op.idx2]);
+    } else if (rule.op.kind === 'cyclizeHepDirect') {
+      touchedAtoms.push(match[0], match[rule.op.oh1Idx], match[rule.op.oh2Idx]);
     }
 
     // Visual Scaffold Lock: do not touch any locked atom
@@ -1071,6 +1289,24 @@ function applyRule(
         const bIdx = copy.getBond(a, b);
         if (bIdx < 0) continue;
         copy.setBondType(bIdx, OCL.Molecule.cBondTypeSingle);
+      } else if (rule.op.kind === 'maskTwoSites') {
+        const a1 = match[rule.op.idx1];
+        const a2 = match[rule.op.idx2];
+        if (rule.op.mutate1 !== undefined) copy.setAtomicNo(a1, rule.op.mutate1);
+        if (!attachFragmentToCopy(copy, a1, rule.op.frag1)) continue;
+        if (rule.op.mutate2 !== undefined) copy.setAtomicNo(a2, rule.op.mutate2);
+        if (!attachFragmentToCopy(copy, a2, rule.op.frag2)) continue;
+      } else if (rule.op.kind === 'cyclizeHepDirect') {
+        const oh1 = match[rule.op.oh1Idx];
+        const oh2 = match[rule.op.oh2Idx];
+        const c1 = copy.addAtom(6);
+        const c2 = copy.addAtom(6);
+        const c3 = copy.addAtom(6);
+        copy.addBond(oh1, c1);
+        copy.addBond(c1, c2);
+        copy.addBond(c2, c3);
+        copy.addBond(c3, oh2);
+        if (!attachFragmentToCopy(copy, c1, '[U]c1cccc(Cl)c1')) continue;
       }
 
       copy.ensureHelperArrays(OCL.Molecule.cHelperRings);
@@ -1379,11 +1615,13 @@ export function optimizeMoleculeWeb(options: {
 
       const rep = predictADME(raw.smiles, raw.ruleName, options.tpp, options.ph, { skipOsirisTox: true });
       const isProdrug = raw.strategyGroup === 'prodrug';
-      const effMaxMw = isProdrug ? maxMw + 280 : maxMw;
-      const effMaxSa = isProdrug ? Math.min(9.8, maxSa + 1.4) : maxSa;
+      const effMaxMw = isProdrug ? maxMw + 340 : maxMw;
+      const effMaxSa = isProdrug ? Math.min(9.8, maxSa + 1.5) : maxSa;
       if (rep.physchem.mw > effMaxMw || rep.physchem.saScore > effMaxSa) return;
 
       const deltaMpo = Math.round((rep.mpoScore - parent.mpoScore) * 10) / 10;
+      const deltaCaco2 = Math.round((rep.endpoints.caco2.value - parent.endpoints.caco2.value) * 100) / 100;
+      const deltaHia = Math.round((rep.endpoints.hia.value - parent.endpoints.hia.value) * 100) / 100;
       const deltaMetrics: Record<string, number> = {
         MPO: deltaMpo,
         cLogP: Math.round((rep.physchem.clogp - parent.physchem.clogp) * 100) / 100,
@@ -1402,12 +1640,17 @@ export function optimizeMoleculeWeb(options: {
       const tradeoffTags: string[] = [];
       if (isProdrug) {
         improvedTags.push(`💊 ${raw.strategyTag}`);
-        if (parent.physchem.netChargePh74 < 0 && rep.physchem.netChargePh74 === 0) {
-          improvedTags.push('음이온 마스킹 (투과도 ↑)');
+        if (parent.physchem.netChargePh74 <= -2 && rep.physchem.netChargePh74 === 0) {
+          improvedTags.push('인산 이가음이온 중화 (−2→0)');
+        } else if (parent.physchem.netChargePh74 < 0 && rep.physchem.netChargePh74 === 0) {
+          improvedTags.push('음이온 마스킹 (−1→0)');
+        } else if (parent.physchem.netChargePh74 > 0 && rep.physchem.netChargePh74 < parent.physchem.netChargePh74) {
+          improvedTags.push(`강염기 전하 완화 (+${parent.physchem.netChargePh74}→${rep.physchem.netChargePh74})`);
+        } else if (rep.physchem.netChargePh74 <= -2 && parent.physchem.netChargePh74 > -2) {
+          improvedTags.push('인산 이온화 (가용화)');
         }
-        if (rep.physchem.netChargePh74 <= -2 && parent.physchem.netChargePh74 > -2) {
-          improvedTags.push('인산 이온화 (용해도 극대화)');
-        }
+        if (deltaCaco2 >= 0.35) improvedTags.push(`막 투과도 ↑ (Caco-2 +${deltaCaco2.toFixed(2)})`);
+        if (deltaHia >= 0.12) improvedTags.push(`장 흡수 ↑ (HIA +${Math.round(deltaHia * 100)}%)`);
       }
       if (deltaMetrics.LogS >= 0.3) improvedTags.push(`용해도 ↑ (+${deltaMetrics.LogS.toFixed(2)})`);
       else if (deltaMetrics.LogS <= -0.45 && !isProdrug) tradeoffTags.push(`용해도 ↓ (${deltaMetrics.LogS.toFixed(2)})`);
@@ -1461,10 +1704,10 @@ export function optimizeMoleculeWeb(options: {
       scoreAndPush(raw);
     }
 
-    // Also run curated SMARTS/MMP + Prodrug rules that specifically touch the selected region
+    // Also run curated SMARTS/MMP + Functional-Group Prodrug rules that specifically touch the selected region
     const curatedRules = [
+      ...PRODRUG_TRANSFORM_RULES.filter((r) => isProdrugRuleAdvantageous(r, parent, parentMol, options.tpp, bro5) || r.targetGroup === 'phosphoryl' || r.targetGroup === 'cooh' || r.targetGroup === 'amidine' || r.targetGroup === 'hydroxamate'),
       ...WEB_TRANSFORM_RULES.filter((r) => includeMmp || r.sourceEngine !== 'MMP-Empirical'),
-      ...PRODRUG_TRANSFORM_RULES,
     ];
     for (const rule of curatedRules) {
       const prods = applyRule(parentMol, rule, lockedAtomSet, targetAtomSet, lockedQuery, parentLockCount);
@@ -1517,12 +1760,12 @@ export function optimizeMoleculeWeb(options: {
       runRules(fallbackRules);
     }
 
-    // Dedicated Prodrug Pass: propose clinically relevant prodrugs (Phosphate, POM-Phosphate, Valine PEPT1,
-    // Carboxylate Esters, ProTide, Carbamate) whenever parent ADME bottlenecks make prodrug conversion advantageous!
+    // Dedicated Functional-Group Prodrug Pass: detect specific prodrug-requiring motifs
+    // (-PO3H2, -P(=O)(OR)OH, -COOH, -C(=NH)NH2, -CONHOH, Ar-OH, R-OH, R-NH2) and recommend their matching prodrug masks!
     let prodrugAdded = 0;
     for (const pdRule of PRODRUG_TRANSFORM_RULES) {
-      if (prodrugAdded >= 6) break;
-      if (!isProdrugRuleAdvantageous(pdRule, parent, options.tpp, bro5)) continue;
+      if (prodrugAdded >= 8) break;
+      if (!isProdrugRuleAdvantageous(pdRule, parent, parentMol, options.tpp, bro5)) continue;
       const prods = applyRule(parentMol, pdRule, lockedAtomSet, new Set(), lockedQuery, parentLockCount);
       if (prods.length > 0) {
         const before = allCandidates.length;

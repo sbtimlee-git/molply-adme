@@ -152,6 +152,17 @@ const EXAMPLE_MOLECULES: ExamplePreset[] = [
     defaultTpp: 'oral',
   },
   {
+    name: 'Tenofovir (인산기)',
+    titleKo: 'Tenofovir (인산기 · Prodrug)',
+    titleEn: 'Tenofovir (Phosphonate · Prodrug)',
+    smiles: 'Nc1ncnc2c1ncn2C[C@H](C)OCP(=O)(O)O',
+    group: 'small',
+    tag1Ko: '인산기 프로드럭',
+    tag1En: 'Phosphoryl Prodrug',
+    tag2: '-PO3H2 · TDF/TAF',
+    defaultTpp: 'oral',
+  },
+  {
     name: 'PROTAC-PEG3 Lead',
     titleKo: 'PROTAC-PEG3 Lead',
     titleEn: 'PROTAC-PEG3 Lead',

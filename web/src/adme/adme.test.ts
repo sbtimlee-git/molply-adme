@@ -320,71 +320,83 @@ describe('MolPly-ADME Client-Side Web Engine', () => {
     }
   }, 15000);
 
-  it('recommends clinically appropriate prodrugs (phosphate, POM-phosphate, Valine PEPT1, ProTide, COOH esters) when ADME bottlenecks warrant conversion', () => {
-    const linPep =
-      'CC(C)C[C@H](NC(=O)C)C(=O)N[C@@H](Cc1ccccc1)C(=O)N[C@@H](C(C)C)C(=O)N[C@@H](Cc2ccc(O)cc2)C(=O)N';
-    const prednisolone = 'C[C@]12C=CC(=O)C=C1CC[C@@H]3[C@@H]2[C@@H](O)C[C@]4(C)[C@H]3CC[C@]4(O)C(=O)CO';
-    const ibuprofen = 'CC(C)Cc1ccc([C@H](C)C(=O)O)cc1';
+  it('recommends functional-group-specific prodrugs for phosphoryl (-PO3H2), amidine, hydroxamate, COOH, phenol, and alcohol handles', () => {
+    // 1. Phosphonate drug (Tenofovir, -PO3H2, pH 7.4 charge -2) -> Bis-POC (TDF), ProTide (TAF), Bis-POM, Bis-SATE, HepDirect, Diethyl
+    const tenofovir = 'Nc1ncnc2c1ncn2C[C@H](C)OCP(=O)(O)O';
+    const tenoGeo = extractMolecule2DGeometry(tenofovir);
+    const phosChip = tenoGeo.autoRegions.find((r) => r.id === 'prodrug_phosphoryl');
+    expect(phosChip).toBeDefined();
 
-    // 1. Insoluble steroid alcohol -> Phosphate / POM-Phosphate / Valine / Hemisuccinate prodrugs with pH 7.4 -2 charge & LogS boost
-    const predOpt = optimizeMoleculeWeb({
-      parentSmiles: prednisolone,
-      parentName: 'Prednisolone',
+    const tenoOpt = optimizeMoleculeWeb({
+      parentSmiles: tenofovir,
+      parentName: 'Tenofovir',
       tpp: 'oral',
       ph: 7.4,
       sortMode: 'diverse',
       topK: 20,
     });
-    const predProdrugs = rankAndFilterCandidates(predOpt.allCandidates, 'prodrug', 'mpo', 10);
-    expect(predProdrugs.length).toBeGreaterThanOrEqual(3);
-    const predPhos = predProdrugs.find((c) => c.ruleId === 'prodrug_aliph_oh_phosphate');
-    expect(predPhos).toBeDefined();
-    expect(predPhos!.report.physchem.netChargePh74).toBe(-2);
-    expect(predPhos!.deltaMetrics.LogS).toBeGreaterThan(1.0);
+    expect(tenoOpt.parent.physchem.netChargePh74).toBe(-2);
+    expect(tenoOpt.parent.issues.some((i) => i.title.includes('인산/포스포네이트기'))).toBe(true);
+    const tenoProdrugs = rankAndFilterCandidates(tenoOpt.allCandidates, 'prodrug', 'mpo', 10);
+    const tenoIds = new Set(tenoProdrugs.map((c) => c.ruleId));
+    expect(tenoIds.has('prodrug_phos_bis_poc')).toBe(true);
+    expect(tenoIds.has('prodrug_phos_protide')).toBe(true);
+    expect(tenoIds.has('prodrug_phos_bis_pom')).toBe(true);
+    expect(tenoIds.has('prodrug_phos_bis_sate')).toBe(true);
+    expect(tenoIds.has('prodrug_phos_hepdirect')).toBe(true);
+    const taf = tenoProdrugs.find((c) => c.ruleId === 'prodrug_phos_protide')!;
+    expect(taf.report.physchem.netChargePh74).toBe(0);
+    expect(taf.report.endpoints.caco2.value).toBeGreaterThan(tenoOpt.parent.endpoints.caco2.value + 0.5);
 
-    // 2. Linear Tetrapeptide (phenol OH + amide NH) -> Phenol phosphate & N-POM-phosphate prodrugs
-    const linOpt = optimizeMoleculeWeb({
-      parentSmiles: linPep,
-      parentName: 'LinearTetrapeptide',
-      tpp: 'linear_peptide',
+    // Selecting the -PO3H2 quick-region chip yields clean phosphoryl prodrugs without deleting -PO3H2
+    const phosRegOpt = optimizeMoleculeWeb({
+      parentSmiles: tenofovir,
+      tpp: 'oral',
       ph: 7.4,
+      selectedAtomIndices: phosChip!.atoms,
+      selectionMode: 'modify',
       sortMode: 'diverse',
-      topK: 20,
+      topK: 12,
     });
-    const linProdrugs = rankAndFilterCandidates(linOpt.allCandidates, 'prodrug', 'mpo', 10);
-    expect(linProdrugs.some((c) => c.ruleId === 'prodrug_phenol_oh_phosphate')).toBe(true);
-    expect(linProdrugs.some((c) => c.ruleId === 'prodrug_amide_nh_pom_phosphate')).toBe(true);
+    expect(phosRegOpt.allCandidates.length).toBeGreaterThanOrEqual(6);
+    expect(phosRegOpt.allCandidates.every((c) => c.strategyGroup === 'prodrug')).toBe(true);
 
-    // 3. Anionic carboxylic acid -> Ethyl / Isopropyl / POM ester prodrugs masking pH 7.4 negative charge
-    const ibuOpt = optimizeMoleculeWeb({
-      parentSmiles: ibuprofen,
-      parentName: '(S)-Ibuprofen',
-      tpp: 'cns',
-      ph: 7.4,
-      sortMode: 'diverse',
-      topK: 20,
-    });
+    // 2. Nucleoside monophosphate (AMP, -OPO3H2) -> Bis-POC / ProTide / HepDirect with charge -2 -> 0
+    const amp = 'Nc1ncnc2c1ncn2[C@@H]1O[C@H](COP(=O)(O)O)[C@@H](O)[C@H]1O';
+    const ampOpt = optimizeMoleculeWeb({ parentSmiles: amp, tpp: 'oral', ph: 7.4, sortMode: 'diverse', topK: 20 });
+    const ampProdrugs = rankAndFilterCandidates(ampOpt.allCandidates, 'prodrug', 'mpo', 10);
+    expect(ampProdrugs.some((c) => c.ruleId === 'prodrug_phos_protide')).toBe(true);
+    expect(ampProdrugs.some((c) => c.ruleId === 'prodrug_phos_bis_poc')).toBe(true);
+
+    // 3. Strongly basic amidine (-C(=NH)NH2, +1) -> Amidoxime & Ethyl Carbamate (neutralized to 0)
+    const benzamidine = 'NC(=N)c1ccccc1';
+    const amiOpt = optimizeMoleculeWeb({ parentSmiles: benzamidine, tpp: 'oral', ph: 7.4, sortMode: 'diverse', topK: 20 });
+    expect(amiOpt.parent.physchem.netChargePh74).toBe(1);
+    const amiProdrugs = rankAndFilterCandidates(amiOpt.allCandidates, 'prodrug', 'mpo', 10);
+    expect(amiProdrugs.some((c) => c.ruleId === 'prodrug_amidine_amidoxime')).toBe(true);
+    expect(amiProdrugs.some((c) => c.ruleId === 'prodrug_amidine_carbamate')).toBe(true);
+    expect(amiProdrugs.find((c) => c.ruleId === 'prodrug_amidine_amidoxime')!.report.physchem.netChargePh74).toBe(0);
+
+    // 4. Hydroxamic acid (Vorinostat, -CONHOH) -> O-Isobutyryl hydroxamate
+    const vorinostat = 'O=C(CCCCCCC(=O)Nc1ccccc1)NO';
+    const vorOpt = optimizeMoleculeWeb({ parentSmiles: vorinostat, tpp: 'oral', ph: 7.4, sortMode: 'diverse', topK: 20 });
+    expect(rankAndFilterCandidates(vorOpt.allCandidates, 'prodrug', 'mpo', 10).some((c) => c.ruleId === 'prodrug_hydroxamate_isobutyryl')).toBe(true);
+
+    // 5. Anionic carboxylic acid ((S)-Ibuprofen) -> Ethyl / Isopropyl / POM / Medoxomil esters (charge -1 -> 0)
+    const ibuprofen = 'CC(C)Cc1ccc([C@H](C)C(=O)O)cc1';
+    const ibuOpt = optimizeMoleculeWeb({ parentSmiles: ibuprofen, tpp: 'cns', ph: 7.4, sortMode: 'diverse', topK: 20 });
     const ibuProdrugs = rankAndFilterCandidates(ibuOpt.allCandidates, 'prodrug', 'mpo', 10);
     expect(ibuProdrugs.some((c) => c.ruleId === 'prodrug_cooh_ethyl_ester')).toBe(true);
-    const etEster = ibuProdrugs.find((c) => c.ruleId === 'prodrug_cooh_ethyl_ester')!;
-    expect(etEster.report.physchem.netChargePh74).toBe(0);
+    expect(ibuProdrugs.some((c) => c.ruleId === 'prodrug_cooh_medoxomil')).toBe(true);
+    expect(ibuProdrugs.find((c) => c.ruleId === 'prodrug_cooh_ethyl_ester')!.report.physchem.netChargePh74).toBe(0);
 
-    // 4. Polar nucleoside alcohol (Acyclovir) -> Valacyclovir (L-Valine PEPT1) & neutral ProTide (q = 0)
+    // 6. Polar nucleoside alcohol (Acyclovir) -> Valacyclovir (L-Valine PEPT1) & Isobutyryl ester
     const acyclovir = 'Nc1nc2c(ncn2COCCO)c(=O)[nH]1';
-    const acyOpt = optimizeMoleculeWeb({
-      parentSmiles: acyclovir,
-      parentName: 'Acyclovir',
-      tpp: 'oral',
-      ph: 7.4,
-      sortMode: 'diverse',
-      topK: 20,
-    });
+    const acyOpt = optimizeMoleculeWeb({ parentSmiles: acyclovir, tpp: 'oral', ph: 7.4, sortMode: 'diverse', topK: 20 });
     const acyProdrugs = rankAndFilterCandidates(acyOpt.allCandidates, 'prodrug', 'mpo', 10);
     expect(acyProdrugs.some((c) => c.ruleId === 'prodrug_oh_valine_ester')).toBe(true);
-    const protide = acyProdrugs.find((c) => c.ruleId === 'prodrug_oh_protide');
-    expect(protide).toBeDefined();
-    expect(protide!.report.physchem.netChargePh74).toBe(0);
-  }, 20000);
+    expect(acyProdrugs.some((c) => c.ruleId === 'prodrug_aliph_oh_isobutyryl')).toBe(true);
+  }, 25000);
 });
 
 

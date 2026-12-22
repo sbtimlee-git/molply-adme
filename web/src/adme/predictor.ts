@@ -208,6 +208,7 @@ function estimatePhysiologicalCharge(mol: OCL.Molecule, ph: number): { netCharge
     if (mol.getAtomicNo(i) !== 7) continue;
     if (mol.getAtomCharge(i) !== 0) continue;
     if (mol.isAromaticAtom(i)) continue;
+    if (mol.getAtomPi(i) > 0) continue; // exclude sp2 imine/oxime/nitrile; amidines handled explicitly below
     const deg = mol.getConnAtoms(i);
     if (deg === 0 || deg > 3) continue;
 
@@ -245,6 +246,19 @@ function estimatePhysiologicalCharge(mol: OCL.Molecule, ph: number): { netCharge
       basicAtoms.push(i);
       if (ph <= 7.8 && !isMorpholineLike) {
         net += 1;
+      }
+    }
+  }
+
+  // Strongly basic amidines (pKa ~ 11-12) and guanidines (pKa ~ 13), protonated at physiological pH
+  if (ph <= 9.5) {
+    const amidines = findSmartsMatches(mol, '[CX3](=[NH1])[NH2]');
+    const seenAmidineC = new Set<number>();
+    for (const m of amidines) {
+      if (m.length >= 2 && !seenAmidineC.has(m[0])) {
+        seenAmidineC.add(m[0]);
+        net += 1;
+        basicAtoms.push(m[1]);
       }
     }
   }
@@ -911,6 +925,9 @@ export function predictADME(
   const chameleonCredit = isMacrocycle ? 0.35 + 0.3 * nMeRatio : 0;
   const tpsaBaseCaco2 = tpp === 'cyclic_peptide' ? 85 : bro5Mode ? 65 : 30;
   const tpsaSlopeCaco2 = tpp === 'cyclic_peptide' ? 0.006 : bro5Mode ? 0.0075 : 0.011;
+  const dianionCaco2Pen = Math.abs(netCharge) >= 2 ? 0.55 : 0;
+  const chargeHiaPen = Math.abs(netCharge) >= 2 ? 2.2 : Math.abs(netCharge) === 1 ? 0.35 : 0;
+  const chargeBioavPen = Math.abs(netCharge) >= 2 ? 1.85 : Math.abs(netCharge) === 1 ? 0.25 : 0;
   const caco2 = round(
     Math.max(
       -7.0,
@@ -922,7 +939,8 @@ export function predictADME(
           (bro5Mode ? 0.18 : 0.14) * hbd -
           0.03 * Math.max(0, rotb - (bro5Mode ? 12 : 10)) -
           0.08 * Math.abs(logd74 - (bro5Mode ? 3.0 : 2.0)) -
-          0.25 * Math.abs(netCharge)
+          0.32 * Math.abs(netCharge) -
+          dianionCaco2Pen
       )
     ),
     2
@@ -933,7 +951,8 @@ export function predictADME(
         (isMacrocycle ? 0.5 : 0) -
         (bro5Mode ? 0.015 : 0.025) * Math.max(0, tpsa - (bro5Mode ? 155 : 95)) -
         0.45 * Math.max(0, clogp - (bro5Mode ? 6.0 : 5.2)) -
-        0.35 * Math.max(0, hbd - (bro5Mode ? 5 : 4))
+        0.35 * Math.max(0, hbd - (bro5Mode ? 5 : 4)) -
+        chargeHiaPen
     ),
     3
   );
@@ -945,7 +964,8 @@ export function predictADME(
         (bro5Mode ? 0.16 : 0.3) * Math.max(0, rotb - (bro5Mode ? 12 : 8)) -
         0.42 * Math.max(0, -consensusLogS - (bro5Mode ? 5.2 : 4.5)) -
         0.38 * Math.max(0, clogp - (bro5Mode ? 5.5 : 4.5)) -
-        (bro5Mode ? 0.28 * Math.max(0, hbd - 4) : 0)
+        (bro5Mode ? 0.28 * Math.max(0, hbd - 4) : 0) -
+        chargeBioavPen
     ),
     3
   );
@@ -1073,12 +1093,20 @@ export function predictADME(
   const hasOhHandle =
     findSmartsMatches(mol, '[CX4][OX2H1]').length > 0 || findSmartsMatches(mol, '[c][OX2H1]').length > 0;
   const hasCoohHandle = findSmartsMatches(mol, '[CX3](=O)[OX2H1]').length > 0;
+  const phosphorylMatches = findSmartsMatches(mol, '[PX4](=O)([OX2H1])[OX2H1]');
+  const hasPhosphorylHandle = phosphorylMatches.length > 0;
+  const phosphorylAtoms = Array.from(new Set(phosphorylMatches.flat())).sort((a, b) => a - b);
+  const amidineMatches = findSmartsMatches(mol, '[CX3](=[NH1])[NH2]');
+  const hasAmidineHandle = amidineMatches.length > 0;
+  const amidineAtoms = Array.from(new Set(amidineMatches.flat())).sort((a, b) => a - b);
+  const hydroxamateMatches = findSmartsMatches(mol, 'C(=O)[NH1][OX2H1]');
+  const hasHydroxamateHandle = hydroxamateMatches.length > 0;
 
   const logsLim = tpp === 'high_solubility' ? -3.0 : bro5Mode ? -5.0 : -4.0;
   if (consensusLogS < logsLim) {
     const prodrugSolHint =
-      hasOhHandle || exposedAmideNH > 0
-        ? ' 또는 -OH/-NH 부위의 인산 에스터(-OPO3H2)·포스포노옥시메틸(-OCH2OPO3H2)·발린 에스터 프로드럭 전환을 검토하세요.'
+      !hasPhosphorylHandle && consensusLogS < -4.2 && hasOhHandle
+        ? ' 또는 극심한 난용성 해소용으로 -OH 부위의 헤미석시네이트·인산 에스터(-OPO3H2) 프로드럭 전환을 검토하세요.'
         : '';
     issues.push({
       bottleneckKey: 'solubility',
@@ -1188,11 +1216,35 @@ export function predictADME(
       ? 250
       : 130;
 
-  if (tpsa > tpsaLim || caco2 < (bro5Mode ? -5.8 : -5.3)) {
-    const prodrugPermHint = hasCoohHandle
-      ? ' 카복실산(-COOH)을 에틸/이소프로필/POM 에스터 프로드럭으로 마스킹하면 장 흡수율을 크게 높일 수 있습니다.'
+  if (hasPhosphorylHandle) {
+    issues.push({
+      bottleneckKey: 'permeability',
+      severity: 'fail',
+      title: `인산/포스포네이트기(-PO3H2) 이가음이온 전하 (pH ${ph} 순전하 ${netCharge}) → 프로드럭 전환 권장`,
+      detail:
+        '비차폐 인산/포스포네이트기(-P(=O)(OH)2)는 생리적 pH에서 이가음이온(−2)으로 존재해 수동 세포막·장 투과도와 경구 생체이용률이 극도로 낮습니다.',
+      recommendation:
+        '인산기를 Bis-POC(TDF형), ProTide 아릴 포스포르아미데이트(TAF형), Bis-POM(Adefovir dipivoxil형), Bis-SATE 또는 간 표적 HepDirect 환형 프로드럭으로 마스킹하세요.',
+      atomIndices: phosphorylAtoms,
+    });
+  } else if (hasAmidineHandle) {
+    issues.push({
+      bottleneckKey: 'permeability',
+      severity: 'fail',
+      title: `강염기성 아미딘(-C(=NH)NH2) 영구 양이온 (pKa ~12) → 프로드럭 마스킹 권장`,
+      detail:
+        '아미딘은 장내 pH에서 완전히 양이온화(+1)되어 수동 경구 흡수가 극도로 제한됩니다.',
+      recommendation:
+        '아미딘을 아미독심(-C(=NOH)NH2 · Ximelagatran형, pKa 12→5) 또는 에톡시카보닐 카바메이트(Dabigatran형) 프로드럭으로 전환하세요.',
+      atomIndices: amidineAtoms,
+    });
+  } else if (tpsa > tpsaLim || caco2 < (bro5Mode ? -5.8 : -5.3) || hasHydroxamateHandle) {
+    const prodrugPermHint = hasHydroxamateHandle
+      ? ' 하이드록삼산(-CONHOH)을 O-아실 하이드록사메이트 프로드럭으로 마스킹해 Phase II 포합과 가수분해를 억제하세요.'
+      : hasCoohHandle
+      ? ' 카복실산(-COOH)을 에틸/이소프로필/POM/메독소밀 에스터 프로드럭으로 마스킹하면 장 흡수율을 크게 높일 수 있습니다.'
       : hasOhHandle
-      ? ' -OH 부위를 에스터·발린(PEPT1)·ProTide 포스포르아미데이트 프로드럭으로 전환하는 전략도 유리합니다.'
+      ? ' -OH 부위를 L-발린(PEPT1)·이소부티릴 에스터 프로드럭으로 마스킹하는 전략도 유리합니다.'
       : '';
     issues.push({
       bottleneckKey: 'permeability',
