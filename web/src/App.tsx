@@ -184,12 +184,36 @@ const EXAMPLE_MOLECULES: ExamplePreset[] = [
     tag2: '16-Ring · MW 547',
     defaultTpp: 'macrocycle',
   },
+  {
+    name: 'Linear Tetrapeptide Lead',
+    titleKo: 'Linear Tetrapeptide',
+    titleEn: 'Linear Tetrapeptide',
+    smiles: 'CC(C)C[C@H](NC(=O)C)C(=O)N[C@@H](Cc1ccccc1)C(=O)N[C@@H](C(C)C)C(=O)N[C@@H](Cc2ccc(O)cc2)C(=O)N',
+    group: 'bro5',
+    tag1Ko: '선형 펩타이드',
+    tag1En: 'Linear Peptide',
+    tag2: 'MW 594 · NH 5',
+    defaultTpp: 'linear_peptide',
+  },
+  {
+    name: 'Itraconazole (bRo5)',
+    titleKo: 'Itraconazole (일반 bRo5)',
+    titleEn: 'Itraconazole (General bRo5)',
+    smiles: 'CCC(C)n1ncn(-c2ccc(N3CCN(c4ccc(OC[C@H]5CO[C@@](Cn6cncn6)(c6ccc(Cl)cc6Cl)O5)cc4)CC3)cc2)c1=O',
+    group: 'bro5',
+    tag1Ko: '일반 bRo5',
+    tag1En: 'General bRo5',
+    tag2: 'MW 706 · 비고리',
+    defaultTpp: 'bro5_general',
+  },
 ];
 
 const TPP_LABELS_EN: Record<TargetProfilePreset, string> = {
   oral: 'Oral Small Molecule (Ro5)',
   cns: 'CNS / BBB-Penetrant',
   high_solubility: 'High-Solubility Lead',
+  bro5_general: 'General Medium Molecule (Kihlberg/Doak bRo5)',
+  linear_peptide: 'Linear Peptide / Peptidomimetic',
   protac: 'PROTAC / Degrader (bRo5)',
   cyclic_peptide: 'Cyclic Peptide (bRo5)',
   macrocycle: 'Macrocycle (bRo5)',
@@ -205,6 +229,203 @@ const STRATEGY_LABELS_EN: Record<ModificationStrategyGroup, string> = {
   permeability: 'Permeability / Masking',
   simplify: 'Simplify / Alert Removal',
 };
+
+interface Bro5MetricBox {
+  label: string;
+  value: string;
+  sub: string;
+  color?: string;
+  title?: string;
+}
+
+function buildBro5MetricBoxes(report: ADMEReport, tpp: TargetProfilePreset, isEn: boolean): Bro5MetricBox[] {
+  const p = report.physchem;
+  const scoreColor = p.activeModalityScore >= 4.5 ? '#059669' : p.activeModalityScore >= 3.2 ? '#d97706' : '#e11d48';
+  const mpsColor = p.abbvieMps <= 14 ? '#059669' : p.abbvieMps <= 18 ? '#d97706' : '#e11d48';
+  const nMePct = p.amideBondCount > 0 ? Math.round((p.nMethylAmideCount / p.amideBondCount) * 100) : 0;
+
+  if (tpp === 'linear_peptide') {
+    const nhColor = p.exposedAmideNH <= 4 ? '#059669' : p.exposedAmideNH <= 6 ? '#d97706' : '#e11d48';
+    return [
+      {
+        label: isEn ? 'Linear Peptide Score' : p.activeModalityScoreName,
+        value: `${p.linearPeptideScore.toFixed(1)} / 6.0`,
+        sub: isEn ? '6-factor peptide permeability' : '6항목 펩타이드 투과·안정성',
+        color: scoreColor,
+        title: p.activeModalityScoreDesc,
+      },
+      {
+        label: isEn ? 'Amide N-Me Protection' : '아마이드 N-Me 보호율',
+        value: `${p.nMethylAmideCount}/${p.amideBondCount} (${nMePct}%)`,
+        sub: isEn ? 'Protease resistance / shielding' : '단백분해효소 안정성 · 차폐율',
+      },
+      {
+        label: isEn ? 'Exposed Amide NH / HBD' : '노출 아마이드 NH / HBD',
+        value: `NH ${p.exposedAmideNH} · HBD ${p.hbd}`,
+        sub: isEn ? 'Target NH ≤ 4 · HBD ≤ 6' : '권장 노출 NH ≤ 4 · HBD ≤ 6',
+        color: nhColor,
+      },
+      {
+        label: isEn ? 'Backbone RotB / TPSA' : '백본 유연성 / TPSA',
+        value: `RotB ${p.rotatableBonds} · ${p.tpsa.toFixed(0)} Å²`,
+        sub: isEn ? 'Target RotB ≤ 18 · TPSA ≤ 240' : '권장 RotB ≤ 18 · TPSA ≤ 240 Å²',
+      },
+      {
+        label: isEn ? `pH ${p.ph.toFixed(1)} Charge / LogD` : `pH ${p.ph.toFixed(1)} 순전하 / LogD`,
+        value: `${p.netChargePh74 > 0 ? `+${p.netChargePh74}` : p.netChargePh74} · ${p.logd74.toFixed(2)}`,
+        sub: isEn ? `MW ${p.mw.toFixed(1)} · cLogP ${p.clogp.toFixed(2)}` : `MW ${p.mw.toFixed(1)} · cLogP ${p.clogp.toFixed(2)}`,
+      },
+    ];
+  }
+
+  if (tpp === 'cyclic_peptide') {
+    const nhColor = p.exposedAmideNH <= 3 ? '#059669' : p.exposedAmideNH <= 5 ? '#d97706' : '#e11d48';
+    return [
+      {
+        label: isEn ? 'Cyclic Peptide Score' : p.activeModalityScoreName,
+        value: `${p.cyclicPeptideScore.toFixed(1)} / 6.0`,
+        sub: isEn ? 'Naylor / Lokey / Whitty 6-factor' : 'Naylor·Lokey·Whitty 6항목 종합',
+        color: scoreColor,
+        title: p.activeModalityScoreDesc,
+      },
+      {
+        label: isEn ? 'Macrocycle Ring Size' : '매크로사이클 고리 크기',
+        value: `${p.largestRingSize}${isEn ? '-ring' : '원'}`,
+        sub: p.isMacrocycle
+          ? isEn
+            ? 'Macrocycle (≥12-ring) Pass'
+            : '매크로사이클 (≥12원) 충족'
+          : isEn
+          ? 'Non-macrocyclic'
+          : '비매크로사이클 (고리화 필요)',
+        color: p.isMacrocycle ? '#059669' : '#e11d48',
+      },
+      {
+        label: isEn ? 'Amide N-Me Shielding' : '아마이드 N-Me 차폐율',
+        value: `${p.nMethylAmideCount}/${p.amideBondCount} (${nMePct}%)`,
+        sub: isEn ? 'IMHB / desolvation reduction' : '분자내 수소결합·탈수화 저감',
+      },
+      {
+        label: isEn ? 'Exposed Amide NH / HBD' : '노출 아마이드 NH / HBD',
+        value: `NH ${p.exposedAmideNH} · HBD ${p.hbd}`,
+        sub: isEn ? 'Target NH ≤ 3 · HBD ≤ 5' : '권장 노출 NH ≤ 3 · HBD ≤ 5',
+        color: nhColor,
+      },
+      {
+        label: isEn ? 'TPSA / LogD (Chameleon)' : 'TPSA / LogD (카멜레온성)',
+        value: `${p.tpsa.toFixed(0)} Å² · ${p.logd74.toFixed(2)}`,
+        sub: isEn ? `Target TPSA ≤ 250 · RotB ${p.rotatableBonds}` : `권장 TPSA ≤ 250 Å² · RotB ${p.rotatableBonds}`,
+      },
+    ];
+  }
+
+  if (tpp === 'protac') {
+    const rotColor = p.rotatableBonds <= 14 ? '#059669' : p.rotatableBonds <= 18 ? '#d97706' : '#e11d48';
+    return [
+      {
+        label: 'PROTAC Oral MPO',
+        value: `${p.protacMpoScore.toFixed(1)} / 6.0`,
+        sub: isEn ? 'Edmondson / Hornberger 6-factor' : 'Edmondson·Hornberger 6항목',
+        color: scoreColor,
+        title: p.activeModalityScoreDesc,
+      },
+      {
+        label: 'AbbVie MPS (PROTAC)',
+        value: p.abbvieMps.toFixed(1),
+        sub: isEn ? 'Target ≤ 14 (|LogD-3|+Ar+RotB)' : '권장 ≤ 14 (|LogD-3|+Ar+RotB)',
+        color: mpsColor,
+      },
+      {
+        label: isEn ? 'Linker Flexibility (RotB)' : '링커 유연성 (RotB)',
+        value: `RotB ${p.rotatableBonds}`,
+        sub: isEn ? 'Target ≤ 14 (rigidify linker)' : '권장 ≤ 14 (강직화 핵심 지표)',
+        color: rotColor,
+      },
+      {
+        label: isEn ? 'Polarity (TPSA / HBD)' : '극성 · 수소결합 (TPSA / HBD)',
+        value: `${p.tpsa.toFixed(0)} Å² · HBD ${p.hbd}`,
+        sub: isEn ? 'Target TPSA ≤ 200 · HBD ≤ 5' : '권장 TPSA ≤ 200 Å² · HBD ≤ 5',
+      },
+      {
+        label: isEn ? 'MW / cLogP' : '분자량 · 지용성',
+        value: `${p.mw.toFixed(0)} · ${p.clogp.toFixed(2)}`,
+        sub: isEn ? 'Target MW ≤ 1000 · cLogP 1.0–5.5' : '권장 MW ≤ 1000 · cLogP 1.0–5.5',
+      },
+    ];
+  }
+
+  if (tpp === 'macrocycle') {
+    return [
+      {
+        label: isEn ? 'Macrocycle bRo5 Score' : p.activeModalityScoreName,
+        value: `${p.macrocycleScore.toFixed(1)} / 6.0`,
+        sub: isEn ? 'Doak macrocycle 6-factor' : 'Doak 거대고리 6항목 종합',
+        color: scoreColor,
+        title: p.activeModalityScoreDesc,
+      },
+      {
+        label: isEn ? 'Largest Ring Size' : '매크로사이클 고리 크기',
+        value: `${p.largestRingSize}${isEn ? '-ring' : '원'}`,
+        sub: p.isMacrocycle
+          ? isEn
+            ? 'Macrocycle (≥12-ring) Pass'
+            : '매크로사이클 (≥12원) 충족'
+          : isEn
+          ? 'Non-macrocyclic'
+          : '비매크로사이클',
+        color: p.isMacrocycle ? '#059669' : '#d97706',
+      },
+      {
+        label: 'AbbVie MPS (bRo5)',
+        value: p.abbvieMps.toFixed(1),
+        sub: isEn ? 'Target ≤ 15 (|LogD-3|+Ar+RotB)' : '권장 ≤ 15 (|LogD-3|+Ar+RotB)',
+        color: mpsColor,
+      },
+      {
+        label: isEn ? 'RotB / TPSA' : '회전 결합 / TPSA',
+        value: `RotB ${p.rotatableBonds} · ${p.tpsa.toFixed(0)} Å²`,
+        sub: isEn ? 'Target RotB ≤ 18 · TPSA ≤ 200' : '권장 RotB ≤ 18 · TPSA ≤ 200 Å²',
+      },
+      {
+        label: isEn ? 'HBD / HBA Balance' : 'HBD / HBA 극성 균형',
+        value: `HBD ${p.hbd} · HBA ${p.hba}`,
+        sub: isEn ? `cLogP ${p.clogp.toFixed(2)} · MW ${p.mw.toFixed(0)}` : `권장 HBD ≤ 6 · cLogP ${p.clogp.toFixed(2)}`,
+      },
+    ];
+  }
+
+  // Default: 'bro5_general' — General Medium-Sized Molecule (Kihlberg / Doak bRo5)
+  return [
+    {
+      label: isEn ? 'General bRo5 Score' : p.activeModalityScoreName,
+      value: `${p.generalBro5Score.toFixed(1)} / 6.0`,
+      sub: isEn ? 'Kihlberg / Doak 6-factor oral bRo5' : 'Kihlberg·Doak 6항목 경구 bRo5',
+      color: scoreColor,
+      title: p.activeModalityScoreDesc,
+    },
+    {
+      label: 'AbbVie MPS (bRo5)',
+      value: p.abbvieMps.toFixed(1),
+      sub: isEn ? 'Target ≤ 14 (|LogD-3|+Ar+RotB)' : '권장 ≤ 14 (|LogD-3|+Ar+RotB)',
+      color: mpsColor,
+    },
+    {
+      label: isEn ? 'Flexibility / Polarity' : '유연성 · 극성 (RotB / TPSA)',
+      value: `RotB ${p.rotatableBonds} · ${p.tpsa.toFixed(0)} Å²`,
+      sub: isEn ? 'Target RotB ≤ 20 · TPSA ≤ 200' : '권장 RotB ≤ 20 · TPSA ≤ 200 Å²',
+    },
+    {
+      label: isEn ? 'HBD / HBA (Kihlberg)' : '수소결합 (HBD / HBA)',
+      value: `HBD ${p.hbd} · HBA ${p.hba}`,
+      sub: isEn ? 'Target HBD ≤ 6 · HBA ≤ 15' : '권장 HBD ≤ 6 · HBA ≤ 15',
+    },
+    {
+      label: isEn ? '3D Complexity (Fsp3 / Ar)' : '3D 복잡도 (Fsp3 / 방향족)',
+      value: `${p.fsp3.toFixed(2)} · Ar ${p.aromaticRings}`,
+      sub: isEn ? `MW ${p.mw.toFixed(1)} · LogD ${p.logd74.toFixed(2)}` : `MW ${p.mw.toFixed(1)} · LogD ${p.logd74.toFixed(2)}`,
+    },
+  ];
+}
 
 interface CustomAnalogDraft {
   id: string;
@@ -247,7 +468,7 @@ export const App: React.FC = () => {
   const [activeTab, setActiveTab] = useState<TabId>('input');
   const [modalityMode, setModalityMode] = useState<ModalityStandardMode>('auto');
   const [smallPreset, setSmallPreset] = useState<TargetProfilePreset>('oral');
-  const [mediumPreset, setMediumPreset] = useState<TargetProfilePreset>('protac');
+  const [mediumPreset, setMediumPreset] = useState<TargetProfilePreset>('bro5_general');
   const [ph, setPh] = useState<number>(7.4);
 
   // Sidebar folder & filter states (matching MolPly-LCMS)
@@ -1374,8 +1595,10 @@ export const App: React.FC = () => {
                         ? `${report.physchem.modalityRuleViolations} viol.`
                         : `${report.physchem.modalityRuleViolations} 위반`}
                     </strong>
-                    {bro5Mode
-                      ? ` · AbbVie MPS ${report.physchem.abbvieMps.toFixed(1)}`
+                    {tpp === 'linear_peptide' || tpp === 'cyclic_peptide'
+                      ? ` · ${report.physchem.activeModalityScoreName} ${report.physchem.activeModalityScore.toFixed(1)}/6 · NH ${report.physchem.exposedAmideNH}`
+                      : bro5Mode
+                      ? ` · ${report.physchem.activeModalityScoreName} ${report.physchem.activeModalityScore.toFixed(1)}/6 · AbbVie MPS ${report.physchem.abbvieMps.toFixed(1)}`
                       : ` · Veber ${report.physchem.veberPass ? 'Pass' : 'Fail'}`}
                   </span>
                 </div>
@@ -1543,13 +1766,19 @@ export const App: React.FC = () => {
                         <div className="kpi-box-val mono">{report.endpoints.solubility_logs.value.toFixed(2)}</div>
                         <div className="kpi-box-sub mono">ESOL {report.physchem.esolLogS}</div>
                       </div>
-                      <div className="kpi-box">
-                        <div className="kpi-box-label">{bro5Mode ? 'AbbVie MPS' : 'QED / SA'}</div>
+                      <div className="kpi-box" title={bro5Mode ? report.physchem.activeModalityScoreDesc : undefined}>
+                        <div className="kpi-box-label">
+                          {bro5Mode ? report.physchem.activeModalityScoreName : 'QED / SA'}
+                        </div>
                         <div className="kpi-box-val mono">
-                          {bro5Mode ? report.physchem.abbvieMps.toFixed(1) : report.physchem.qed.toFixed(2)}
+                          {bro5Mode
+                            ? `${report.physchem.activeModalityScore.toFixed(1)} / 6`
+                            : report.physchem.qed.toFixed(2)}
                         </div>
                         <div className="kpi-box-sub mono">
-                          {bro5Mode ? `RotB ${report.physchem.rotatableBonds}` : `SA ${report.physchem.saScore.toFixed(2)}`}
+                          {bro5Mode
+                            ? `RotB ${report.physchem.rotatableBonds} · SA ${report.physchem.saScore.toFixed(1)}`
+                            : `SA ${report.physchem.saScore.toFixed(2)}`}
                         </div>
                       </div>
                       <div className="kpi-box">
@@ -1610,7 +1839,9 @@ export const App: React.FC = () => {
                   </div>
                   <div className="kpi-box-sub mono">
                     MW {report.physchem.mw.toFixed(1)} ·{' '}
-                    {bro5Mode
+                    {tpp === 'linear_peptide' || tpp === 'cyclic_peptide'
+                      ? `NH ${report.physchem.exposedAmideNH} · N-Me ${report.physchem.nMethylAmideCount}/${report.physchem.amideBondCount}`
+                      : bro5Mode
                       ? `MPS ${report.physchem.abbvieMps}`
                       : `Veber ${report.physchem.veberPass ? 'Pass' : 'Fail'}`}
                   </div>
@@ -1632,23 +1863,13 @@ export const App: React.FC = () => {
                   </div>
                 </div>
 
-                <div className="kpi-box">
+                <div className="kpi-box" title={bro5Mode ? report.physchem.activeModalityScoreDesc : undefined}>
                   <div className="kpi-box-label">
-                    {tpp === 'protac'
-                      ? 'PROTAC MPO'
-                      : tpp === 'cyclic_peptide'
-                      ? 'Cyclic Pep Score'
-                      : bro5Mode
-                      ? 'AbbVie MPS'
-                      : 'QED / SA Score'}
+                    {bro5Mode ? report.physchem.activeModalityScoreName : 'QED / SA Score'}
                   </div>
                   <div className="kpi-box-val mono">
-                    {tpp === 'protac'
-                      ? `${report.physchem.protacMpoScore.toFixed(1)} / 6`
-                      : tpp === 'cyclic_peptide'
-                      ? `${report.physchem.cyclicPeptideScore.toFixed(1)} / 6`
-                      : bro5Mode
-                      ? report.physchem.abbvieMps.toFixed(1)
+                    {bro5Mode
+                      ? `${report.physchem.activeModalityScore.toFixed(1)} / 6.0`
                       : report.physchem.qed.toFixed(2)}
                   </div>
                   <div className="kpi-box-sub mono">
@@ -1771,7 +1992,7 @@ export const App: React.FC = () => {
                 </div>
               </div>
 
-              {/* Collapsible Medium-Sized Drug (bRo5) Evaluation Card — shown ONLY when bro5Mode is active */}
+              {/* Collapsible Medium-Sized Drug (bRo5) Evaluation Card — dynamically tailored per selected bRo5 modality */}
               {bro5Mode && (
                 <div className="mp-card">
                   <div
@@ -1793,7 +2014,7 @@ export const App: React.FC = () => {
                     <>
                       <div className="mp-card-subbar">
                         <div className="chip-row">
-                          {(['protac', 'cyclic_peptide', 'macrocycle'] as TargetProfilePreset[]).map((preset) => (
+                          {MEDIUM_MOLECULE_PRESETS.map((preset) => (
                             <button
                               key={preset}
                               type="button"
@@ -1814,64 +2035,18 @@ export const App: React.FC = () => {
                       </div>
                       <div className="mp-card-body">
                         <div className="bro5-metrics-grid">
-                          <div className="bro5-metric-box">
-                            <div className="bro5-metric-label">{isEn ? 'Largest Ring' : '최대 고리 / 매크로사이클'}</div>
-                            <div className="bro5-metric-val mono">
-                              {report.physchem.largestRingSize}
-                              {isEn ? '-ring' : '원'}
+                          {buildBro5MetricBoxes(report, tpp, isEn).map((box) => (
+                            <div key={box.label} className="bro5-metric-box" title={box.title}>
+                              <div className="bro5-metric-label">{box.label}</div>
+                              <div
+                                className="bro5-metric-val mono"
+                                style={box.color ? { color: box.color } : undefined}
+                              >
+                                {box.value}
+                              </div>
+                              <div className="kpi-box-sub">{box.sub}</div>
                             </div>
-                            <div className="kpi-box-sub">
-                              {report.physchem.isMacrocycle
-                                ? isEn
-                                  ? 'Macrocycle (≥12)'
-                                  : '매크로사이클 (≥12원)'
-                                : isEn
-                                ? 'Non-macrocyclic'
-                                : '비매크로사이클'}
-                            </div>
-                          </div>
-                          <div className="bro5-metric-box">
-                            <div className="bro5-metric-label">AbbVie MPS (bRo5)</div>
-                            <div
-                              className="bro5-metric-val mono"
-                              style={{
-                                color:
-                                  report.physchem.abbvieMps <= 14
-                                    ? '#059669'
-                                    : report.physchem.abbvieMps <= 18
-                                    ? '#d97706'
-                                    : '#e11d48',
-                              }}
-                            >
-                              {report.physchem.abbvieMps.toFixed(1)}
-                            </div>
-                            <div className="kpi-box-sub">{isEn ? 'Target ≤ 14' : '권장 ≤ 14 (|LogD-3|+Ar+RotB)'}</div>
-                          </div>
-                          <div className="bro5-metric-box">
-                            <div className="bro5-metric-label">{isEn ? 'RotB / HBD' : '회전 결합 / HBD'}</div>
-                            <div className="bro5-metric-val mono">
-                              {report.physchem.rotatableBonds} / {report.physchem.hbd}
-                            </div>
-                            <div className="kpi-box-sub mono">
-                              TPSA {report.physchem.tpsa.toFixed(1)} Å² · HBA {report.physchem.hba}
-                            </div>
-                          </div>
-                          <div className="bro5-metric-box">
-                            <div className="bro5-metric-label">{isEn ? 'Amide N-Me / NH' : '아마이드 N-Me / 노출 NH'}</div>
-                            <div className="bro5-metric-val mono">
-                              {report.physchem.nMethylAmideCount}/{report.physchem.amideBondCount} N-Me
-                            </div>
-                            <div className="kpi-box-sub">
-                              {isEn ? `Exposed NH: ${report.physchem.exposedAmideNH}` : `노출 아마이드 NH: ${report.physchem.exposedAmideNH}개`}
-                            </div>
-                          </div>
-                          <div className="bro5-metric-box">
-                            <div className="bro5-metric-label">PROTAC / Cyclic</div>
-                            <div className="bro5-metric-val mono">
-                              {report.physchem.protacMpoScore.toFixed(1)} / {report.physchem.cyclicPeptideScore.toFixed(1)}
-                            </div>
-                            <div className="kpi-box-sub">{isEn ? 'Out of 6.0' : '6.0 만점 기준'}</div>
-                          </div>
+                          ))}
                         </div>
 
                         <div className="pill-strip" style={{ marginBottom: 8 }}>
@@ -1881,8 +2056,16 @@ export const App: React.FC = () => {
                             </span>
                           ))}
                         </div>
+                        <div style={{ fontSize: 11.5, color: '#475569', marginBottom: 4 }}>
+                          <strong>
+                            {isEn
+                              ? `${report.physchem.activeModalityScoreName} Basis:`
+                              : `${report.physchem.activeModalityScoreName} 산출 기준:`}
+                          </strong>{' '}
+                          {report.physchem.activeModalityScoreDesc}
+                        </div>
                         <div style={{ fontSize: 12, color: '#334155' }}>
-                          <strong>{isEn ? 'Chameleonicity & Flexibility:' : '카멜레온성 · 유연성 해석:'}</strong>{' '}
+                          <strong>{isEn ? 'Structural & Permeability Note:' : '카멜레온성 · 구조 유연성 해석:'}</strong>{' '}
                           {report.physchem.chameleonicityNote}
                         </div>
                       </div>
@@ -2475,7 +2658,25 @@ export const App: React.FC = () => {
                                 {comparedCand.deltaMetrics.LogS.toFixed(2)})
                               </div>
                             </div>
-                            {bro5Mode ? (
+                            {tpp === 'linear_peptide' || tpp === 'cyclic_peptide' ? (
+                              <>
+                                <div className="cand-metric-mini">
+                                  <div className="cand-metric-mini-lbl">
+                                    {comparedCand.report.physchem.activeModalityScoreName}
+                                  </div>
+                                  <div className="cand-metric-mini-val">
+                                    {comparedCand.report.physchem.activeModalityScore.toFixed(1)} / 6.0
+                                  </div>
+                                </div>
+                                <div className="cand-metric-mini">
+                                  <div className="cand-metric-mini-lbl">{isEn ? 'NH / N-Me' : '노출 NH / N-Me'}</div>
+                                  <div className="cand-metric-mini-val">
+                                    {comparedCand.report.physchem.exposedAmideNH} /{' '}
+                                    {comparedCand.report.physchem.nMethylAmideCount}
+                                  </div>
+                                </div>
+                              </>
+                            ) : bro5Mode ? (
                               <>
                                 <div className="cand-metric-mini">
                                   <div className="cand-metric-mini-lbl">AbbVie MPS</div>

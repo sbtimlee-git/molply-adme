@@ -415,9 +415,22 @@ function analyzeAmideBonds(mol: OCL.Molecule): {
   };
 }
 
+function hasProtacSignature(mol: OCL.Molecule): boolean {
+  // Detect CRBN glutarimide warhead, VHL hydroxyproline warhead, or PEG2+ flexible linker with large MW
+  const crbnMatches = findSmartsMatches(mol, 'O=C1CCC(N)C(=O)N1');
+  if (crbnMatches.length > 0) return true;
+  const vhlMatches = findSmartsMatches(mol, 'OC1CC(C(=O)N)N(C1)C=O');
+  if (vhlMatches.length > 0) return true;
+  const props = new OCL.MoleculeProperties(mol);
+  const pegMatches = findSmartsMatches(mol, 'OCCOCCO');
+  if (pegMatches.length > 0 && props.rotatableBondCount >= 11) return true;
+  return false;
+}
+
 /**
- * Automatically classify a molecule into Small Molecule vs Medium-Sized (PROTAC / Cyclic Peptide / Macrocycle)
- * based on molecular weight, fundamental macrocycle ring size (>=12), and peptide amide count.
+ * Automatically classify a molecule into Small Molecule vs Medium-Sized
+ * (General bRo5 / Linear Peptide / PROTAC / Cyclic Peptide / Macrocycle)
+ * based on molecular weight, macrocycle ring size (>=12), peptide amide count, and PROTAC motifs.
  */
 export function detectAutoModalityPreset(
   smiles: string,
@@ -436,8 +449,14 @@ export function detectAutoModalityPreset(
     if (isMacrocycle && mw >= 450) {
       return 'macrocycle';
     }
-    if (mw > 500) {
+    if (mw >= 550 && hasProtacSignature(mol)) {
       return 'protac';
+    }
+    if (amideBondCount >= 3 && mw >= 420) {
+      return 'linear_peptide';
+    }
+    if (mw > 500) {
+      return 'bro5_general';
     }
     return isBro5Preset(preferredSmallPreset) ? 'oral' : preferredSmallPreset;
   } catch {
@@ -623,7 +642,30 @@ export function predictADME(
     2
   );
 
-  // PROTAC Oral MPO (0-6, Edmondson / Hornberger / AbbVie MPS criteria)
+  // 1. General Medium-Sized bRo5 Suitability Score (0-6, Kihlberg / Doak / DeGoey bRo5 criteria)
+  const generalBro5Score = round(
+    rampDown(mw, 800, 1150) +
+      trapezoid(clogp, -1.5, 0.5, 5.5, 7.5) +
+      rampDown(hbd, 4, 8) +
+      rampDown(tpsa, 160, 240) +
+      rampDown(rotb, 14, 24) +
+      rampDown(abbvieMps, 12, 22),
+    2
+  );
+
+  // 2. Linear Peptide / Peptidomimetic Permeability & Stability Score (0-6, Kihlberg / Matsson / Lokey peptide criteria)
+  const nMeRatio = amideBondCount > 0 ? nMethylAmideCount / amideBondCount : 0;
+  const linearPeptideScore = round(
+    rampDown(mw, 800, 1250) +
+      trapezoid(clogp, -1.5, 0.5, 4.5, 6.5) +
+      rampDown(exposedAmideNH, 2, 7) +
+      rampUp(nMeRatio, 0.1, 0.5) +
+      rampDown(tpsa, 180, 280) +
+      rampDown(rotb, 14, 24),
+    2
+  );
+
+  // 3. PROTAC Oral MPO (0-6, Edmondson / Hornberger / AbbVie MPS criteria)
   const protacMpoScore = round(
     rampDown(mw, 850, 1150) +
       trapezoid(clogp, 0.5, 2.0, 5.0, 7.0) +
@@ -634,8 +676,7 @@ export function predictADME(
     2
   );
 
-  // Cyclic Peptide Permeability Score (0-6, Naylor / Lokey / Whitty criteria)
-  const nMeRatio = amideBondCount > 0 ? nMethylAmideCount / amideBondCount : 0;
+  // 4. Cyclic Peptide Permeability Score (0-6, Naylor / Lokey / Whitty criteria)
   const cyclicPeptideScore = round(
     (isMacrocycle ? 1.0 : 0.25) +
       rampDown(mw, 950, 1350) +
@@ -643,6 +684,17 @@ export function predictADME(
       rampDown(exposedAmideNH, 2, 6) +
       rampUp(nMeRatio, 0.1, 0.5) +
       rampDown(tpsa, 210, 300),
+    2
+  );
+
+  // 5. Macrocycle Oral bRo5 Score (0-6, Doak non-peptidic macrocycle criteria)
+  const macrocycleScore = round(
+    (isMacrocycle ? 1.0 : 0.3) +
+      rampDown(mw, 800, 1150) +
+      trapezoid(clogp, -1.5, 0.5, 5.5, 7.5) +
+      rampDown(hbd, 4, 8) +
+      rampDown(tpsa, 180, 250) +
+      rampDown(abbvieMps, 12, 22),
     2
   );
 
@@ -655,19 +707,55 @@ export function predictADME(
     }
   } else if (isMacrocycle) {
     chameleonicityNote = `${largestRingSize}원 매크로사이클 (고리 고정으로 자유도 감소 · bRo5 수동 투과 유리)`;
+  } else if (amideBondCount >= 3 && mw >= 420) {
+    chameleonicityNote =
+      exposedAmideNH <= 3 && rotb <= 16
+        ? `비고리 선형 펩타이드/펩티도미메틱 (아마이드 ${amideBondCount}개 · N-Me ${Math.round(nMeRatio * 100)}%) → 노출 NH와 유연성이 비교적 잘 억제되어 경구/세포 투과 잠재력 보유`
+        : `비고리 선형 펩타이드/펩티도미메틱 (노출 NH ${exposedAmideNH}개 · RotB ${rotb}) → 단백분해효소 분해 및 높은 탈수화 에너지로 막 투과도가 제한됨; 아마이드 N-메틸화·백본 강직화(프롤린/턴 모방체)·고리화 권장`;
   } else if (mw > 500) {
     chameleonicityNote =
-      rotb <= 14 && hbd <= 4
-        ? `강직 bRo5 구조 (RotB ${rotb}, HBD ${hbd}, MPS ${abbvieMps}) → 경구 흡수 잠재력 양호`
-        : `유연 bRo5/PROTAC 구조 (RotB ${rotb}, MPS ${abbvieMps}) → 링커 강직화·HBD 절감 시 세포/경구 투과도 개선`;
+      rotb <= 15 && hbd <= 5 && abbvieMps <= 14
+        ? `균형 잡힌 일반 bRo5 구조 (RotB ${rotb}, HBD ${hbd}, AbbVie MPS ${abbvieMps}) → 경구 흡수 잠재력 양호`
+        : `고분자량 일반 bRo5 구조 (MW ${mw.toFixed(0)}, RotB ${rotb}, MPS ${abbvieMps}) → 회전결합·방향족 고리·HBD 절감 시 수용해도와 경구 투과도 개선`;
   }
 
-  // Modality-specific Drug-Likeness Rule Card
+  // Modality-specific Drug-Likeness Rule Card & Active 6.0-point Suitability Index
   let modalityRuleName = 'Lipinski Ro5';
   let modalityRuleDetails: Record<string, boolean> = lipinskiDetails;
   let modalityAllowedViolations = 1;
+  let activeModalityScore = cnsMpoScore;
+  let activeModalityScoreName = 'CNS MPO';
+  let activeModalityScoreDesc = 'MW·cLogP·LogD·TPSA·HBD·pKa 6항목 종합 (6.0 만점)';
 
-  if (tpp === 'protac') {
+  if (tpp === 'bro5_general') {
+    modalityRuleName = '일반 중분자 (Kihlberg/Doak bRo5)';
+    modalityRuleDetails = {
+      'MW ≤ 1000 Da': mw <= 1000,
+      'cLogP -2.0–7.5': clogp >= -2.0 && clogp <= 7.5,
+      'HBD ≤ 6': hbd <= 6,
+      'HBA ≤ 15': hba <= 15,
+      'TPSA ≤ 200 Å²': tpsa <= 200,
+      'RotB ≤ 20': rotb <= 20,
+    };
+    modalityAllowedViolations = 1;
+    activeModalityScore = generalBro5Score;
+    activeModalityScoreName = '일반 bRo5 적합 지수';
+    activeModalityScoreDesc = 'Kihlberg/Doak 기준 6항목(MW·cLogP·HBD·TPSA·RotB·AbbVie MPS) 각 1점 합산 (6.0 만점)';
+  } else if (tpp === 'linear_peptide') {
+    modalityRuleName = '선형 펩타이드 (Linear Peptide bRo5)';
+    modalityRuleDetails = {
+      'MW ≤ 1000 Da': mw <= 1000,
+      'cLogP -1.0–5.5': clogp >= -1.0 && clogp <= 5.5,
+      'HBD ≤ 6': hbd <= 6,
+      '노출 아마이드 NH ≤ 4': exposedAmideNH <= 4,
+      'TPSA ≤ 240 Å²': tpsa <= 240,
+      'RotB ≤ 18': rotb <= 18,
+    };
+    modalityAllowedViolations = 1;
+    activeModalityScore = linearPeptideScore;
+    activeModalityScoreName = '선형 펩타이드 투과 지수';
+    activeModalityScoreDesc = '펩타이드 6항목(MW·cLogP·노출NH·N-Me 보호율·TPSA·RotB) 각 1점 합산 (6.0 만점)';
+  } else if (tpp === 'protac') {
     modalityRuleName = 'PROTAC Oral (bRo5)';
     modalityRuleDetails = {
       'MW ≤ 1000 Da': mw <= 1000,
@@ -678,6 +766,9 @@ export function predictADME(
       'AbbVie MPS ≤ 14': abbvieMps <= 14,
     };
     modalityAllowedViolations = 1;
+    activeModalityScore = protacMpoScore;
+    activeModalityScoreName = 'PROTAC Oral MPO';
+    activeModalityScoreDesc = 'Edmondson/Hornberger 기준 6항목(MW·cLogP·HBD·TPSA·RotB·AbbVie MPS) 각 1점 합산 (6.0 만점)';
   } else if (tpp === 'cyclic_peptide') {
     modalityRuleName = 'Cyclic Peptide (bRo5)';
     modalityRuleDetails = {
@@ -689,6 +780,9 @@ export function predictADME(
       'TPSA ≤ 250 Å²': tpsa <= 250,
     };
     modalityAllowedViolations = 1;
+    activeModalityScore = cyclicPeptideScore;
+    activeModalityScoreName = '고리형 펩타이드 투과 지수';
+    activeModalityScoreDesc = 'Naylor/Lokey/Whitty 기준 6항목(고리화·MW·cLogP·노출NH·N-Me비율·TPSA) 각 1점 합산 (6.0 만점)';
   } else if (tpp === 'macrocycle') {
     modalityRuleName = 'Macrocycle (Doak bRo5)';
     modalityRuleDetails = {
@@ -700,6 +794,9 @@ export function predictADME(
       'AbbVie MPS ≤ 15': abbvieMps <= 15,
     };
     modalityAllowedViolations = 1;
+    activeModalityScore = macrocycleScore;
+    activeModalityScoreName = '매크로사이클 bRo5 지수';
+    activeModalityScoreDesc = 'Doak 매크로사이클 6항목(고리화·MW·cLogP·HBD·TPSA·AbbVie MPS) 각 1점 합산 (6.0 만점)';
   }
 
   const modalityRuleViolations = Object.values(modalityRuleDetails).filter((v) => !v).length;
@@ -711,8 +808,12 @@ export function predictADME(
     suggestedPreset = 'cyclic_peptide';
   } else if (isMacrocycle && mw >= 450) {
     suggestedPreset = 'macrocycle';
-  } else if (mw > 520) {
+  } else if (mw >= 550 && hasProtacSignature(mol)) {
     suggestedPreset = 'protac';
+  } else if (amideBondCount >= 3 && mw >= 420) {
+    suggestedPreset = 'linear_peptide';
+  } else if (mw > 500) {
+    suggestedPreset = 'bro5_general';
   }
 
   const physchem: PhysChemProperties = {
@@ -751,8 +852,14 @@ export function predictADME(
     nMethylAmideCount,
     exposedAmideNH,
     abbvieMps,
+    generalBro5Score,
+    linearPeptideScore,
     protacMpoScore,
     cyclicPeptideScore,
+    macrocycleScore,
+    activeModalityScore,
+    activeModalityScoreName,
+    activeModalityScoreDesc,
     chameleonicityNote,
     modalityRuleName,
     modalityRulePass,
@@ -908,9 +1015,9 @@ export function predictADME(
       ? 3.5
       : tpp === 'high_solubility'
       ? 3.0
-      : tpp === 'protac'
+      : tpp === 'protac' || tpp === 'linear_peptide'
       ? 5.5
-      : tpp === 'cyclic_peptide'
+      : tpp === 'bro5_general' || tpp === 'cyclic_peptide'
       ? 6.0
       : tpp === 'macrocycle'
       ? 6.5
@@ -939,7 +1046,7 @@ export function predictADME(
     });
   }
 
-  // bRo5-specific Flexibility / Linker Rigidification bottleneck
+  // bRo5-specific Flexibility / Linker / Backbone Rigidification bottleneck
   if (tpp === 'protac' && (rotb > 13 || abbvieMps > 14)) {
     issues.push({
       bottleneckKey: 'flexibility',
@@ -949,13 +1056,31 @@ export function predictADME(
       recommendation: '유연한 PEG/알킬 링커 영역을 선택해 피페라진·피페리딘·2,6-디아자스피로[3.3]헵탄·알카인(-C≡C-) 강직 링커로 치환하세요.',
       atomIndices: [],
     });
+  } else if (tpp === 'bro5_general' && (rotb > 18 || abbvieMps > 15)) {
+    issues.push({
+      bottleneckKey: 'flexibility',
+      severity: rotb > 22 || abbvieMps > 19 ? 'fail' : 'warn',
+      title: `일반 중분자 유연성·복잡도 과다 (RotB = ${rotb}, AbbVie MPS = ${abbvieMps})`,
+      detail: `Kihlberg/Doak 일반 bRo5 경구 권장 기준(RotB ≤ 18, AbbVie MPS ≤ 15)을 초과해 장 흡수 및 생체이용률 저하 위험이 높습니다.`,
+      recommendation: '유연한 사슬·스페이서를 고리형 링커(피페리딘·피페라진·아제티딘)로 강직화하거나 방향족 고리 수를 줄여 Fsp3를 높이세요.',
+      atomIndices: [],
+    });
+  } else if (tpp === 'linear_peptide' && rotb > 16) {
+    issues.push({
+      bottleneckKey: 'flexibility',
+      severity: rotb > 20 ? 'fail' : 'warn',
+      title: `선형 펩타이드 백본 유연성 과다 (RotB = ${rotb}, 권장 ≤ 16~18)`,
+      detail: '회전 결합이 많은 비고리 선형 펩타이드는 큰 엔트로피 손실과 단백분해효소(Peptidase) 인식 증가로 경구 흡수·반감기가 급격히 떨어집니다.',
+      recommendation: '프롤린/피페콜산/아제티딘 등 고리형 잔기 도입, α-메틸 아미노산 치환, 또는 말단/측쇄 고리화(Cyclization)를 검토하세요.',
+      atomIndices: [],
+    });
   } else if (tpp === 'macrocycle' && (rotb > 16 || abbvieMps > 15)) {
     issues.push({
       bottleneckKey: 'flexibility',
       severity: rotb > 20 || abbvieMps > 19 ? 'fail' : 'warn',
-      title: `bRo5 중분자 유연성 과다 (RotB = ${rotb}, AbbVie MPS = ${abbvieMps})`,
+      title: `매크로사이클 유연성 과다 (RotB = ${rotb}, AbbVie MPS = ${abbvieMps})`,
       detail: `Doak bRo5 기준(RotB ≤ 18, AbbVie MPS ≤ 15)을 초과해 막 투과도·경구 생체이용률 저하 위험이 높습니다.`,
-      recommendation: '측쇄/링커를 고리화·강직화하거나 방향족 고리 수·회전 결합 수를 줄이세요.',
+      recommendation: '측쇄/링커를 강직화하거나 방향족 고리 수·회전 결합 수를 줄이세요.',
       atomIndices: [],
     });
   } else if (tpp === 'cyclic_peptide' && !isMacrocycle) {
@@ -964,7 +1089,7 @@ export function predictADME(
       severity: 'fail',
       title: `비고리형 구조 (매크로사이클 고리 미탐지, 최대 고리 ${largestRingSize}원)`,
       detail: '고리형 펩타이드 기준(≥12원 매크로사이클)을 충족하지 않아 수동 막 투과도와 단백질 분해효소 안정성이 매우 낮습니다.',
-      recommendation: '말단 간 헤드-투-테일(Head-to-Tail) 또는 측쇄 고리화(Macrocyclization)를 검토하세요.',
+      recommendation: '말단 간 헤드-투-테일(Head-to-Tail) 또는 측쇄 고리화(Macrocyclization)를 검토하거나 선형 펩타이드 기준으로 평가하세요.',
       atomIndices: [],
     });
   }
@@ -979,6 +1104,15 @@ export function predictADME(
       recommendation: '노출 아마이드 NH를 N-메틸화(NH→N-Me)하거나 뎁시펩타이드(에스터) 치환, 페놀/세린 OH→OMe 마스킹을 적용하세요.',
       atomIndices: exposedAmideNAtoms,
     });
+  } else if (tpp === 'linear_peptide' && (exposedAmideNH >= 4 || hbd > 6)) {
+    issues.push({
+      bottleneckKey: 'hbd_masking',
+      severity: exposedAmideNH >= 5 || hbd > 7 ? 'fail' : 'warn',
+      title: `선형 펩타이드 노출 NH / 단백분해 취약 (노출 NH = ${exposedAmideNH}개, HBD = ${hbd}, N-Me ${Math.round(nMeRatio * 100)}%)`,
+      detail: '비보호 백본 아마이드 NH가 많으면 소화관·혈장 내 펩티다아제 분해 및 높은 탈수화 장벽으로 세포/경구 투과도가 크게 낮아집니다.',
+      recommendation: '핵심 아마이드 부위 N-메틸화(NH→N-Me), 펩토이드 치환, 에스터(뎁시펩타이드) 전환 또는 페놀/알코올 OH 마스킹을 적용하세요.',
+      atomIndices: exposedAmideNAtoms,
+    });
   } else if (tpp === 'protac' && hbd > 4) {
     issues.push({
       bottleneckKey: 'hbd_masking',
@@ -988,17 +1122,26 @@ export function predictADME(
       recommendation: '링커 부착부 NH → N-Me / 피페라진 3차 아민 / 에테르(-O-) 전환 또는 아마이드 N-메틸화로 HBD를 1~2개 줄이세요.',
       atomIndices: exposedAmideNAtoms,
     });
+  } else if (tpp === 'bro5_general' && hbd > 5) {
+    issues.push({
+      bottleneckKey: 'hbd_masking',
+      severity: hbd > 6 ? 'fail' : 'warn',
+      title: `중분자 HBD 과다 (HBD = ${hbd}, bRo5 경구 권장 ≤ 5~6)`,
+      detail: 'bRo5 중분자에서는 HBD가 6개를 넘으면 막 투과도와 P-gp 배출 저항성이 급격히 악화됩니다.',
+      recommendation: '아마이드 NH→N-Me, 페놀/알코올 OH→OMe/F 마스킹 또는 분자내 수소결합(IMHB) 형성을 유도하세요.',
+      atomIndices: exposedAmideNAtoms,
+    });
   }
 
   const tpsaLim =
     tpp === 'cns'
       ? 90
-      : tpp === 'protac'
+      : tpp === 'protac' || tpp === 'bro5_general' || tpp === 'macrocycle'
       ? 200
+      : tpp === 'linear_peptide'
+      ? 240
       : tpp === 'cyclic_peptide'
       ? 250
-      : tpp === 'macrocycle'
-      ? 200
       : 130;
 
   if (tpsa > tpsaLim || caco2 < (bro5Mode ? -5.8 : -5.3)) {
@@ -1079,7 +1222,29 @@ export function predictADME(
   metScore = 100 * (0.35 * rampDown(cyp3a4, bro5Mode ? 0.35 : 0.25, 0.85) + 0.25 * rampDown(cyp2d6, 0.25, 0.8) + 0.4 * rampDown(clHep, bro5Mode ? 28 : 20, 90));
   toxScore = 100 * (0.4 * rampDown(herg, 0.2, 0.75) + 0.25 * rampDown(ames, 0.2, 0.7) + 0.2 * rampDown(dili, bro5Mode ? 0.3 : 0.25, 0.8) + 0.15 * alertPen);
 
-  if (tpp === 'protac') {
+  if (tpp === 'bro5_general') {
+    absScore =
+      100 *
+      (0.28 * rampUp(consensusLogS, -6.8, -3.8) +
+        0.27 * rampUp(caco2, -6.3, -5.0) +
+        0.15 * rampUp(bioav, 0.2, 0.7) +
+        0.15 * rampDown(pgp, 0.35, 0.85) +
+        0.15 * rampDown(hbd, 3, 7));
+    distScore = 100 * (0.45 * rampDown(ppb, 85, 99.5) + 0.55 * trapezoid(logd74, -1.0, 1.0, 4.8, 6.8));
+    physchemScore = 100 * (generalBro5Score / 6.0);
+    saAxis = 100 * rampDown(saScore, 3.4, 8.0);
+  } else if (tpp === 'linear_peptide') {
+    absScore =
+      100 *
+      (0.22 * rampUp(consensusLogS, -6.0, -3.0) +
+        0.28 * rampUp(caco2, -6.6, -5.2) +
+        0.22 * rampDown(exposedAmideNH, 2, 7) +
+        0.14 * rampDown(pgp, 0.35, 0.88) +
+        0.14 * rampUp(nMeRatio, 0.1, 0.5));
+    distScore = 100 * (0.45 * rampDown(ppb, 82, 99.0) + 0.55 * trapezoid(logd74, -1.5, 0.5, 4.2, 6.2));
+    physchemScore = 100 * (linearPeptideScore / 6.0);
+    saAxis = 100 * rampDown(saScore, 3.6, 8.2);
+  } else if (tpp === 'protac') {
     absScore =
       100 *
       (0.28 * rampUp(consensusLogS, -7.2, -4.2) +
@@ -1110,13 +1275,7 @@ export function predictADME(
         0.15 * rampDown(pgp, 0.35, 0.85) +
         0.15 * rampDown(hbd, 3, 7));
     distScore = 100 * (0.45 * rampDown(ppb, 85, 99.5) + 0.55 * trapezoid(logd74, -1.0, 1.0, 4.8, 7.0));
-    physchemScore =
-      100 *
-      (0.22 * rampDown(mw, 800, 1150) +
-        0.22 * trapezoid(clogp, -1.5, 0.5, 5.5, 7.5) +
-        0.2 * rampDown(tpsa, 180, 250) +
-        0.18 * rampDown(abbvieMps, 12, 22) +
-        0.18 * (isMacrocycle ? 1.0 : 0.35));
+    physchemScore = 100 * (macrocycleScore / 6.0);
     saAxis = 100 * rampDown(saScore, 3.6, 8.2);
   } else {
     const logsGood = tpp === 'high_solubility' ? -2.5 : -3.5;
@@ -1145,6 +1304,10 @@ export function predictADME(
       ? [0.18, 0.26, 0.18, 0.2, 0.12, 0.06]
       : tpp === 'high_solubility'
       ? [0.3, 0.1, 0.18, 0.2, 0.14, 0.08]
+      : tpp === 'bro5_general'
+      ? [0.26, 0.1, 0.18, 0.18, 0.22, 0.06]
+      : tpp === 'linear_peptide'
+      ? [0.28, 0.08, 0.16, 0.16, 0.26, 0.06]
       : tpp === 'protac'
       ? [0.26, 0.08, 0.18, 0.18, 0.24, 0.06]
       : tpp === 'cyclic_peptide'

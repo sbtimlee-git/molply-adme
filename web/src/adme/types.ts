@@ -2,6 +2,8 @@ export type TargetProfilePreset =
   | 'oral'
   | 'cns'
   | 'high_solubility'
+  | 'bro5_general'
+  | 'linear_peptide'
   | 'protac'
   | 'cyclic_peptide'
   | 'macrocycle';
@@ -9,10 +11,22 @@ export type TargetProfilePreset =
 export type ModalityStandardMode = 'auto' | 'small' | 'medium';
 
 export const SMALL_MOLECULE_PRESETS: TargetProfilePreset[] = ['oral', 'cns', 'high_solubility'];
-export const MEDIUM_MOLECULE_PRESETS: TargetProfilePreset[] = ['protac', 'cyclic_peptide', 'macrocycle'];
+export const MEDIUM_MOLECULE_PRESETS: TargetProfilePreset[] = [
+  'bro5_general',
+  'linear_peptide',
+  'protac',
+  'cyclic_peptide',
+  'macrocycle',
+];
 
 export function isBro5Preset(tpp: TargetProfilePreset): boolean {
-  return tpp === 'protac' || tpp === 'cyclic_peptide' || tpp === 'macrocycle';
+  return (
+    tpp === 'bro5_general' ||
+    tpp === 'linear_peptide' ||
+    tpp === 'protac' ||
+    tpp === 'cyclic_peptide' ||
+    tpp === 'macrocycle'
+  );
 }
 
 export type BottleneckKey =
@@ -93,8 +107,14 @@ export interface PhysChemProperties {
   nMethylAmideCount: number;
   exposedAmideNH: number;
   abbvieMps: number;
+  generalBro5Score: number;
+  linearPeptideScore: number;
   protacMpoScore: number;
   cyclicPeptideScore: number;
+  macrocycleScore: number;
+  activeModalityScore: number;
+  activeModalityScoreName: string;
+  activeModalityScoreDesc: string;
   chameleonicityNote: string;
   modalityRuleName: string;
   modalityRulePass: boolean;
@@ -191,15 +211,19 @@ export const TPP_LABELS: Record<TargetProfilePreset, string> = {
   oral: '경구 저분자 (Small Molecule Oral · Ro5)',
   cns: '중추신경계 저분자 (CNS / BBB)',
   high_solubility: '고용해도 / 주사제 (High LogS)',
+  bro5_general: '일반 중분자 (General bRo5 · Kihlberg/Doak)',
+  linear_peptide: '선형 펩타이드 / 펩티도미메틱 (Linear Peptide)',
   protac: 'PROTAC / 이기능성 분해제 (bRo5 · MPS)',
   cyclic_peptide: '고리형 펩타이드 (Cyclic Peptide · N-Me)',
-  macrocycle: '매크로사이클 / 중분자 (Doak bRo5)',
+  macrocycle: '매크로사이클 (Macrocycle · Doak bRo5)',
 };
 
 export const TPP_SHORT_LABELS: Record<TargetProfilePreset, string> = {
   oral: '경구 저분자',
   cns: 'CNS 저분자',
   high_solubility: '고용해도/IV',
+  bro5_general: '일반 중분자 (bRo5)',
+  linear_peptide: '선형 펩타이드',
   protac: 'PROTAC (bRo5)',
   cyclic_peptide: '고리형 펩타이드',
   macrocycle: '매크로사이클 (bRo5)',

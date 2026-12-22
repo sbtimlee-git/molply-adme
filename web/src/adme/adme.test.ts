@@ -182,15 +182,30 @@ describe('MolPly-ADME Client-Side Web Engine', () => {
     expect(siteOpt.allCandidates.some((c) => c.ruleId === 'site_nh_me')).toBe(true);
   });
 
-  it('auto-detects small molecule vs bRo5 modality (PROTAC / Cyclic Peptide / Macrocycle) and reverts to small molecule on small structures', () => {
+  it('auto-detects small molecule vs all 5 bRo5 modalities (General bRo5 / Linear Peptide / PROTAC / Cyclic Peptide / Macrocycle) and reverts on small structures', () => {
     const protacSmi = 'O=C1CCC(N2C(=O)c3ccc(NCCOCCOCCOCCNC(=O)c4ccc(Oc5ccc(C#N)c(Cl)c5)cc4)cc3C2=O)C(=O)N1';
     const cycPep =
       'CC(C)C[C@@H]1NC(=O)[C@H](C)NC(=O)[C@H](Cc2ccccc2)N(C)C(=O)[C@@H]2CCCN2C(=O)[C@H](C(C)C)NC(=O)[C@H](Cc2ccc(O)cc2)NC1=O';
     const macroSmi = 'COc1ccc2c(c1)NC(=O)c1cc(OCc3ccccc3)ccc1OCCOCc1cnc(F)c(c1)NC2=O';
+    const linearPepSmi = 'CC(C)C[C@H](NC(=O)C)C(=O)N[C@@H](Cc1ccccc1)C(=O)N[C@@H](C(C)C)C(=O)N[C@@H](Cc2ccc(O)cc2)C(=O)N';
+    const generalBro5Smi = 'CCC(C)n1ncn(-c2ccc(N3CCN(c4ccc(OC[C@H]5CO[C@@](Cn6cncn6)(c6ccc(Cl)cc6Cl)O5)cc4)CC3)cc2)c1=O';
 
     expect(detectAutoModalityPreset(protacSmi)).toBe('protac');
     expect(detectAutoModalityPreset(cycPep)).toBe('cyclic_peptide');
     expect(detectAutoModalityPreset(macroSmi)).toBe('macrocycle');
+    expect(detectAutoModalityPreset(linearPepSmi)).toBe('linear_peptide');
+    expect(detectAutoModalityPreset(generalBro5Smi)).toBe('bro5_general');
+
+    const linRep = predictADME(linearPepSmi, 'LinearTetrapeptide', 'linear_peptide', 7.4, { skipOsirisTox: true });
+    expect(linRep.physchem.modalityRuleName).toContain('선형 펩타이드');
+    expect(linRep.physchem.activeModalityScoreName).toBe('선형 펩타이드 투과 지수');
+    expect(linRep.physchem.exposedAmideNH).toBeGreaterThanOrEqual(4);
+    expect(linRep.issues.some((i) => i.bottleneckKey === 'hbd_masking')).toBe(true);
+
+    const genRep = predictADME(generalBro5Smi, 'Itraconazole', 'bro5_general', 7.4, { skipOsirisTox: true });
+    expect(genRep.physchem.modalityRuleName).toContain('일반 중분자');
+    expect(genRep.physchem.activeModalityScoreName).toBe('일반 bRo5 적합 지수');
+    expect(genRep.physchem.mw).toBeGreaterThan(680);
 
     // Drawing or entering a small molecule after a medium-sized molecule reverts cleanly to small-molecule Ro5
     expect(detectAutoModalityPreset('CC(=O)Oc1ccccc1C(=O)O')).toBe('oral');
