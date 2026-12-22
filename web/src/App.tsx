@@ -67,7 +67,7 @@ import { ParetoChart } from './components/ParetoChart';
 import { RadarChart } from './components/RadarChart';
 
 type Lang = 'ko' | 'en';
-type TabId = 'input' | 'adme' | 'opt' | 'local';
+type TabId = 'input' | 'adme' | 'opt';
 type ExampleFilter = 'all' | 'small' | 'bro5';
 
 interface ExamplePreset {
@@ -912,13 +912,6 @@ export const App: React.FC = () => {
             {isEn ? 'Modification' : '구조 변형'}
             {optResult && <span className="mp-tab-count mono">{mergedAllCandidates.length}</span>}
           </button>
-          <button
-            type="button"
-            className={`mp-tab-btn ${activeTab === 'local' ? 'active' : ''}`}
-            onClick={() => setActiveTab('local')}
-          >
-            {isEn ? 'Method & Info' : '메서드 · 확장'}
-          </button>
         </nav>
 
         <div className="mp-actions" ref={menuAreaRef}>
@@ -1287,7 +1280,34 @@ export const App: React.FC = () => {
             </div>
           </section>
 
-          {/* 3. PINNED LOCAL PRIVACY BOX (exact MolPly-LCMS .privacy-box) */}
+          <div className="mp-sec-divider" />
+
+          {/* 3. CONCISE ENGINE INFO */}
+          <section className="mp-sec">
+            <span className="mp-sec-title">
+              {isEn ? 'ENGINES' : '엔진 정보'}
+            </span>
+            <div className="engine-info-box">
+              <div className="engine-info-row">
+                <span className="engine-info-key">ADME</span>
+                <span className="engine-info-val">OpenChemLib OSIRIS · QSAR</span>
+              </div>
+              <div className="engine-info-row">
+                <span className="engine-info-key">{isEn ? 'Criteria' : '해석 기준'}</span>
+                <span className="engine-info-val">Ro5 · Veber · bRo5 (MPS)</span>
+              </div>
+              <div className="engine-info-row">
+                <span className="engine-info-key">{isEn ? 'Modify' : '구조 변형'}</span>
+                <span className="engine-info-val">SMARTS · ChEMBL MMP · Site</span>
+              </div>
+              <div className="engine-info-row">
+                <span className="engine-info-key">{isEn ? 'Editor' : '2D · 비교'}</span>
+                <span className="engine-info-val">MolPly 2D · MCS Diff</span>
+              </div>
+            </div>
+          </section>
+
+          {/* 4. PINNED LOCAL PRIVACY BOX (exact MolPly-LCMS .privacy-box) */}
           <div className="privacy-box">
             <Lock size={13} style={{ flexShrink: 0, marginTop: 2 }} />
             <span>
@@ -2571,190 +2591,6 @@ export const App: React.FC = () => {
                   </div>
                 </div>
               )}
-            </>
-          )}
-
-          {/* =============================================================== */}
-          {/* TAB 4: METHOD & EXTENSIONS (Exact MolPly-LCMS Tab 3 Layout)     */}
-          {/* =============================================================== */}
-          {activeTab === 'local' && (
-            <>
-              <div className="split-3">
-                <div className="mp-card">
-                  <div className="mp-card-head">
-                    <span className="mp-card-title">{isEn ? 'ADME ENGINE & MODELS' : 'ADME 예측 엔진'}</span>
-                  </div>
-                  <div className="mp-card-body">
-                    <table className="kv-table">
-                      <tbody>
-                        <tr>
-                          <td className="kv-key">{isEn ? 'Runtime' : '실행 환경'}</td>
-                          <td className="kv-val">100% Client-Side JS</td>
-                        </tr>
-                        <tr>
-                          <td className="kv-key">{isEn ? 'Cheminformatics' : '화학 엔진'}</td>
-                          <td className="kv-val">OpenChemLib (OSIRIS)</td>
-                        </tr>
-                        <tr>
-                          <td className="kv-key">{isEn ? 'Small Criteria' : '저분자 기준'}</td>
-                          <td className="kv-val">Lipinski Ro5 · Veber · CNS MPO</td>
-                        </tr>
-                        <tr>
-                          <td className="kv-key">{isEn ? 'Medium Criteria' : '중분자 기준'}</td>
-                          <td className="kv-val">AbbVie MPS · PROTAC · Cyclic Pep</td>
-                        </tr>
-                      </tbody>
-                    </table>
-                  </div>
-                </div>
-
-                <div className="mp-card">
-                  <div className="mp-card-head">
-                    <span className="mp-card-title">{isEn ? 'MODIFICATION ENGINE' : '구조 변형 추천 엔진'}</span>
-                  </div>
-                  <div className="mp-card-body">
-                    <table className="kv-table">
-                      <tbody>
-                        <tr>
-                          <td className="kv-key">{isEn ? 'Full Molecule' : '전체 변형'}</td>
-                          <td className="kv-val">32+ SMARTS · ChEMBL MMP</td>
-                        </tr>
-                        <tr>
-                          <td className="kv-key">{isEn ? 'Site / Region' : '위치/영역'}</td>
-                          <td className="kv-val">N-Scan · Exit R-Groups · Linker-Hop</td>
-                        </tr>
-                        <tr>
-                          <td className="kv-key">{isEn ? 'Diff Highlight' : '변경 시각화'}</td>
-                          <td className="kv-val">MCS Substructure Diff SVG</td>
-                        </tr>
-                        <tr>
-                          <td className="kv-key">{isEn ? 'Export Formats' : '내보내기'}</td>
-                          <td className="kv-val">CSV · Multi-SDF · JSON</td>
-                        </tr>
-                      </tbody>
-                    </table>
-                  </div>
-                </div>
-
-                <div className="mp-card">
-                  <div className="mp-card-head">
-                    <span className="mp-card-title">{isEn ? 'MOLPLY SUITE & CHANNEL' : 'MolPly 연동 · 배포 채널'}</span>
-                  </div>
-                  <div className="mp-card-body">
-                    <table className="kv-table">
-                      <tbody>
-                        <tr>
-                          <td className="kv-key">{isEn ? 'Channel' : '현재 채널'}</td>
-                          <td className="kv-val">{isDevChannel ? 'DEV (/dev/)' : 'Production (/)'}</td>
-                        </tr>
-                        <tr>
-                          <td className="kv-key">{isEn ? 'Live Editor' : '실시간 에디터'}</td>
-                          <td className="kv-val">
-                            <a href={molplyUrl} target="_blank" rel="noopener noreferrer" style={{ color: '#2563eb' }}>
-                              MolPly ↗
-                            </a>
-                          </td>
-                        </tr>
-                        <tr>
-                          <td className="kv-key">{isEn ? 'Sister App' : '자매 도구'}</td>
-                          <td className="kv-val">
-                            <a
-                              href="https://sbtimlee-git.github.io/molply-lcms/"
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              style={{ color: '#2563eb' }}
-                            >
-                              MolPly-LCMS ↗
-                            </a>
-                          </td>
-                        </tr>
-                        <tr>
-                          <td className="kv-key">{isEn ? 'Repository' : '저장소'}</td>
-                          <td className="kv-val">
-                            <a
-                              href="https://github.com/sbtimlee-git/molply-adme"
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              style={{ color: '#2563eb' }}
-                            >
-                              sbtimlee-git/molply-adme ↗
-                            </a>
-                          </td>
-                        </tr>
-                      </tbody>
-                    </table>
-                  </div>
-                </div>
-              </div>
-
-              <div className="split-2">
-                <div className="mp-card">
-                  <div className="mp-card-head">
-                    <span className="mp-card-title">
-                      {isEn ? 'Local Python Edition — ADMET-AI Deep Learning' : '로컬 Python 버전 — ADMET-AI 딥러닝 엔진'}
-                    </span>
-                  </div>
-                  <div className="mp-card-body">
-                    <p style={{ margin: '0 0 10px', fontSize: 12.5, color: '#334155', lineHeight: 1.6 }}>
-                      {isEn
-                        ? 'This web app runs 100% locally in your browser via OpenChemLib OSIRIS + QSAR. For Chemprop-RDKit ADMET-AI deep-learning 25+ endpoints & DrugBank percentiles, run the Python workbench locally:'
-                        : '현재 웹 버전은 서버 없이 브라우저 내부(OpenChemLib OSIRIS + QSAR + SMARTS/MMP)에서 100% 실시간 실행됩니다. Chemprop-RDKit 기반 ADMET-AI 딥러닝 25+ 지표 및 DrugBank 백분위가 필요하면 로컬 Python 워크벤치를 실행할 수 있습니다.'}
-                    </p>
-                    <pre
-                      className="mono"
-                      style={{
-                        background: '#0f172a',
-                        color: '#5eead4',
-                        padding: 12,
-                        borderRadius: 8,
-                        fontSize: 11.5,
-                        overflowX: 'auto',
-                        margin: 0,
-                      }}
-                    >
-{`git clone https://github.com/sbtimlee-git/molply-adme.git
-cd molply-adme
-uv sync --extra ai
-uv run streamlit run src/molply_adme/app.py`}
-                    </pre>
-                  </div>
-                </div>
-
-                <div className="mp-card">
-                  <div className="mp-card-head">
-                    <span className="mp-card-title">
-                      {isEn ? 'DockStudio Co-Optimization & Slides' : 'DockStudio 결합력 동시 최적화 연동'}
-                    </span>
-                  </div>
-                  <div className="mp-card-body">
-                    <p style={{ margin: '0 0 8px', fontSize: 12.5, color: '#334155', lineHeight: 1.6 }}>
-                      {isEn
-                        ? 'Upload the exported molply_adme_candidates.sdf directly into DockStudio batch docking to verify AutoDock Vina affinity (ΔG · LE) alongside ADME.'
-                        : '구조 변형 탭에서 다운로드한 molply_adme_candidates.sdf를 DockStudio 배치 도킹에 업로드하면 AutoDock Vina 결합력(ΔG · LE)을 즉시 교차 검증할 수 있습니다.'}
-                    </p>
-                    <ul style={{ fontSize: 12, color: '#475569', lineHeight: 1.7, paddingLeft: 18, margin: '0 0 12px' }}>
-                      <li>
-                        <code>uv sync --extra dockstudio</code> → <code>dockstudio_adapter.py</code>
-                      </li>
-                      <li>{isEn ? 'Auto Vina batch docking for top-K ADME candidates' : 'ADME 상위 Top-K 후보 자동 Vina 배치 도킹 (ΔG & LE)'}</li>
-                      <li>{isEn ? 'H-bond contact auto-lock for pharmacophore preservation' : '단백질 H-bond 리간드 원자 자동 보호 (Auto-Lock)'}</li>
-                    </ul>
-                    <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-                      <a className="mp-btn primary" href={PPTX_DOWNLOAD_URL} download>
-                        <Download size={13} /> {isEn ? 'Download Slides (.pptx)' : '소개 발표 자료 (.pptx)'}
-                      </a>
-                      <a
-                        className="mp-btn"
-                        href="https://github.com/sbtimlee-git/dockstudio"
-                        target="_blank"
-                        rel="noopener noreferrer"
-                      >
-                        DockStudio <ExternalLink size={12} />
-                      </a>
-                    </div>
-                  </div>
-                </div>
-              </div>
             </>
           )}
         </main>

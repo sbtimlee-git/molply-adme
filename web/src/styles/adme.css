@@ -740,31 +740,36 @@ body,
   color: var(--blue-hover);
 }
 
-/* Sidebar Quick SMILES Row (matching MolPly-LCMS EXTRACT EIC row) */
-.quick-input-row {
+/* Compact Sidebar Engine Info Card */
+.engine-info-box {
+  background: var(--surface-subtle);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 8px 10px;
   display: flex;
+  flex-direction: column;
   gap: 5px;
-  align-items: stretch;
 }
 
-.quick-go-btn {
-  width: 32px;
+.engine-info-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 8px;
+  font-size: 11px;
+  line-height: 1.35;
+}
+
+.engine-info-key {
+  color: var(--muted);
+  font-weight: 600;
   flex-shrink: 0;
-  border: none;
-  border-radius: 6px;
-  background: var(--rose);
-  color: #ffffff;
-  font-weight: 800;
-  font-size: 14px;
-  cursor: pointer;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  transition: background 0.12s;
 }
 
-.quick-go-btn:hover {
-  background: var(--rose-hover);
+.engine-info-val {
+  color: var(--text-2);
+  font-weight: 600;
+  text-align: right;
 }
 
 .sidebar-hint {
