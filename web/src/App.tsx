@@ -192,7 +192,7 @@ const EXAMPLE_MOLECULES: ExamplePreset[] = [
     group: 'bro5',
     tag1Ko: '선형 펩타이드',
     tag1En: 'Linear Peptide',
-    tag2: 'MW 594 · NH 5',
+    tag2: 'MW 582 · NH 5',
     defaultTpp: 'linear_peptide',
   },
   {
