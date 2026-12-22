@@ -4,9 +4,10 @@ import { ADMEReport } from '../adme/types';
 interface RadarChartProps {
   parent: ADMEReport;
   compare?: ADMEReport | null;
+  lang?: 'ko' | 'en';
 }
 
-const SHORT_LABELS: Record<string, [string, string]> = {
+const SHORT_LABELS_KO: Record<string, [string, string]> = {
   '흡수성 (Absorption)': ['흡수성', '(Absorption)'],
   '분포 (Distribution)': ['분포', '(Distribution)'],
   '대사 안정성 (Metabolism)': ['대사 안정성', '(Metabolism)'],
@@ -15,7 +16,18 @@ const SHORT_LABELS: Record<string, [string, string]> = {
   '합성 용이성 (SA)': ['합성 용이성', '(SA)'],
 };
 
-export const RadarChart: React.FC<RadarChartProps> = ({ parent, compare }) => {
+const SHORT_LABELS_EN: Record<string, [string, string]> = {
+  '흡수성 (Absorption)': ['Absorption', ''],
+  '분포 (Distribution)': ['Distribution', ''],
+  '대사 안정성 (Metabolism)': ['Metabolism', ''],
+  '안전성 (Safety/Tox)': ['Safety / Tox', ''],
+  '물리화학 (PhysChem)': ['PhysChem', ''],
+  '합성 용이성 (SA)': ['Synth. Ease', '(SA)'],
+};
+
+export const RadarChart: React.FC<RadarChartProps> = ({ parent, compare, lang = 'ko' }) => {
+  const isEn = lang === 'en';
+  const SHORT_LABELS = isEn ? SHORT_LABELS_EN : SHORT_LABELS_KO;
   const keys = Object.keys(parent.axisScores);
   const cx = 230;
   const cy = 160;
@@ -106,15 +118,15 @@ export const RadarChart: React.FC<RadarChartProps> = ({ parent, compare }) => {
         )}
       </svg>
 
-      <div style={{ display: 'flex', gap: 16, fontSize: 12, fontWeight: 600, color: '#334155', marginTop: 2 }}>
+      <div style={{ display: 'flex', gap: 16, fontSize: 11.5, fontWeight: 600, color: '#334155', marginTop: 2 }}>
         <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-          <span style={{ width: 12, height: 3, background: '#2563eb', display: 'inline-block' }} />
-          원 분자 (MPO {parent.mpoScore.toFixed(1)})
+          <span style={{ width: 12, height: 3, background: '#2563eb', display: 'inline-block', borderRadius: 2 }} />
+          {isEn ? `Parent (MPO ${parent.mpoScore.toFixed(1)})` : `원 분자 (MPO ${parent.mpoScore.toFixed(1)})`}
         </span>
         {compare && (
           <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-            <span style={{ width: 12, height: 3, background: '#059669', display: 'inline-block' }} />
-            추천 후보 (MPO {compare.mpoScore.toFixed(1)})
+            <span style={{ width: 12, height: 3, background: '#059669', display: 'inline-block', borderRadius: 2 }} />
+            {isEn ? `Candidate (MPO ${compare.mpoScore.toFixed(1)})` : `추천 후보 (MPO ${compare.mpoScore.toFixed(1)})`}
           </span>
         )}
       </div>

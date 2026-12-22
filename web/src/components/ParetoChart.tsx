@@ -5,9 +5,11 @@ interface ParetoChartProps {
   opt: OptimizationResult;
   selectedRank?: number;
   onSelectCandidate?: (cand: ModificationCandidate) => void;
+  lang?: 'ko' | 'en';
 }
 
-export const ParetoChart: React.FC<ParetoChartProps> = ({ opt, selectedRank, onSelectCandidate }) => {
+export const ParetoChart: React.FC<ParetoChartProps> = ({ opt, selectedRank, onSelectCandidate, lang = 'ko' }) => {
+  const isEn = lang === 'en';
   const [hovered, setHovered] = useState<ModificationCandidate | null>(null);
 
   const w = 580;
@@ -62,7 +64,7 @@ export const ParetoChart: React.FC<ParetoChartProps> = ({ opt, selectedRank, onS
         })}
 
         <text x={(padL + w - padR) / 2} y={h - 6} textAnchor="middle" fontSize={11} fontWeight={700} fill="#334155">
-          합성 난이도 (SA Score · 낮을수록 쉬움)
+          {isEn ? 'Synthetic Accessibility (SA Score · lower is easier)' : '합성 난이도 (SA Score · 낮을수록 쉬움)'}
         </text>
         <text
           x={14}
@@ -73,7 +75,7 @@ export const ParetoChart: React.FC<ParetoChartProps> = ({ opt, selectedRank, onS
           fill="#334155"
           transform={`rotate(-90 14 ${(padT + h - padB) / 2})`}
         >
-          ADME MPO 점수
+          {isEn ? 'ADME MPO Score' : 'ADME MPO 점수'}
         </text>
 
         {/* Candidates */}
@@ -111,21 +113,21 @@ export const ParetoChart: React.FC<ParetoChartProps> = ({ opt, selectedRank, onS
         <g>
           <polygon
             points={`${px},${py - 9} ${px + 2.8},${py - 2.8} ${px + 9},${py - 2.8} ${px + 4},${py + 1.8} ${px + 6},${py + 8.5} ${px},${py + 4.4} ${px - 6},${py + 8.5} ${px - 4},${py + 1.8} ${px - 9},${py - 2.8} ${px - 2.8},${py - 2.8}`}
-            fill="#ef4444"
-            stroke="#7f1d1d"
+            fill="#e11d48"
+            stroke="#9f1239"
             strokeWidth={1.2}
           />
-          <text x={px + 10} y={py + 4} fontSize={10} fontWeight={800} fill="#b91c1c">
+          <text x={px + 10} y={py + 4} fontSize={10} fontWeight={800} fill="#be123c">
             Parent ({opt.parent.mpoScore.toFixed(1)})
           </text>
         </g>
       </svg>
 
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 11, color: '#64748b', marginTop: 4 }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 11, color: '#64748b', marginTop: 4, flexWrap: 'wrap', gap: 6 }}>
         <div style={{ display: 'flex', gap: 12 }}>
-          <span>★ 원 분자 (Parent)</span>
-          <span style={{ color: '#059669', fontWeight: 600 }}>● SMARTS 개선</span>
-          <span style={{ color: '#7c3aed', fontWeight: 600 }}>● 실측 MMP 바이오아이소스터</span>
+          <span>★ {isEn ? 'Parent' : '원 분자 (Parent)'}</span>
+          <span style={{ color: '#059669', fontWeight: 600 }}>● {isEn ? 'SMARTS / Site' : 'SMARTS · 부위 개선'}</span>
+          <span style={{ color: '#7c3aed', fontWeight: 600 }}>● {isEn ? 'ChEMBL MMP' : '실측 MMP 바이오아이소스터'}</span>
         </div>
         {hovered && (
           <div style={{ fontWeight: 700, color: '#0f172a' }}>

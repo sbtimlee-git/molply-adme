@@ -1,5 +1,5 @@
 import React, { useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react';
-import { Crosshair, ExternalLink, RefreshCw, Settings2 } from 'lucide-react';
+import { Crosshair, ExternalLink, Play, RefreshCw, Settings2 } from 'lucide-react';
 
 export interface MolPlyPayload {
   smiles: string;
@@ -22,8 +22,13 @@ interface MolPlyEmbedProps {
   onBaseUrlChange: (url: string) => void;
   initialSmiles: string;
   initialName?: string;
+  smilesDraft: string;
+  onSmilesDraftChange: (smiles: string) => void;
+  onRunAnalysis: () => void;
   onLiveChange: (payload: MolPlyPayload) => void;
   onExport: (payload: MolPlyPayload) => void;
+  onRecenterClick?: () => void;
+  lang?: 'ko' | 'en';
 }
 
 export const DEFAULT_MOLPLY_URL = 'https://sbtimlee-git.github.io/molply/';
@@ -35,7 +40,22 @@ function normalizeBaseUrl(raw: string): string {
 }
 
 export const MolPlyEmbed = React.forwardRef<MolPlyEmbedHandle, MolPlyEmbedProps>(
-  ({ baseUrl, onBaseUrlChange, initialSmiles, initialName, onLiveChange, onExport }, ref) => {
+  (
+    {
+      baseUrl,
+      onBaseUrlChange,
+      initialSmiles,
+      initialName,
+      smilesDraft,
+      onSmilesDraftChange,
+      onRunAnalysis,
+      onLiveChange,
+      onExport,
+      onRecenterClick,
+      lang = 'ko',
+    },
+    ref
+  ) => {
     const iframeRef = useRef<HTMLIFrameElement | null>(null);
     const isReadyRef = useRef(false);
     const pendingLoadRef = useRef<{ smiles?: string; molfile?: string; name?: string } | null>(null);
@@ -50,6 +70,8 @@ export const MolPlyEmbed = React.forwardRef<MolPlyEmbedHandle, MolPlyEmbedProps>
     const [reloadKey, setReloadKey] = useState(0);
     const [showUrlConfig, setShowUrlConfig] = useState(false);
     const [urlDraft, setUrlDraft] = useState(baseUrl);
+
+    const isEn = lang === 'en';
 
     useEffect(() => {
       onLiveChangeRef.current = onLiveChange;
@@ -179,94 +201,136 @@ export const MolPlyEmbed = React.forwardRef<MolPlyEmbedHandle, MolPlyEmbedProps>
     }, [baseUrl, reloadKey]);
 
     return (
-      <div className="molply-embed-wrap">
-        <div className="molply-status-bar">
+      <div className="mp-card">
+        {/* Card Header — MolPly-LCMS style */}
+        <div className="mp-card-head">
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-            <span className={`pill ${connected ? 'pill-green' : 'pill-amber'}`}>
-              {connected ? '● MolPly 실시간 연결됨' : '○ MolPly 불러오는 중...'}
+            <span className="mp-card-title">
+              {isEn ? 'MolPly 2D Structure Editor' : 'MolPly 2D 분자 구조 에디터'}
             </span>
-            <span style={{ fontSize: 12, color: '#475569' }}>
-              라이브 소스:{' '}
-              <a
-                href={normalizeBaseUrl(baseUrl)}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="mono"
-                style={{ color: '#0d9488', fontWeight: 600, textDecoration: 'none' }}
-              >
-                {normalizeBaseUrl(baseUrl)}
-                <ExternalLink size={11} style={{ marginLeft: 3, verticalAlign: 'middle' }} />
-              </a>
+            <span className={`mp-badge ${connected ? 'mp-badge-green' : 'mp-badge-amber'}`}>
+              {connected
+                ? isEn
+                  ? '● MolPly Connected'
+                  : '● MolPly 실시간 연결됨'
+                : isEn
+                ? '○ Loading MolPly...'
+                : '○ MolPly 불러오는 중...'}
             </span>
+            <a
+              href={normalizeBaseUrl(baseUrl)}
+              target="_blank"
+              rel="noopener noreferrer"
+              style={{
+                fontSize: 11.5,
+                fontWeight: 600,
+                color: '#2563eb',
+                textDecoration: 'none',
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 3,
+              }}
+            >
+              MolPly <ExternalLink size={11} />
+            </a>
           </div>
 
-          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 5, flexWrap: 'wrap' }}>
             <button
               type="button"
-              className="adme-btn"
-              style={{ padding: '4px 10px', fontSize: 11.5 }}
-              onClick={recenterCanvas}
-              title="캔버스에서 분자를 화면 정중앙으로 맞춤 정렬"
+              className="mp-btn mp-btn-sm"
+              onClick={() => {
+                recenterCanvas();
+                onRecenterClick?.();
+              }}
+              title={isEn ? 'Fit and center molecule on canvas' : '캔버스 정중앙으로 분자 맞춤 정렬'}
             >
-              <Crosshair size={12} /> 분자 중앙 정렬
+              <Crosshair size={12} /> {isEn ? 'Center' : '분자 중앙 정렬'}
             </button>
             <button
               type="button"
-              className="adme-btn"
-              style={{ padding: '4px 10px', fontSize: 11.5 }}
+              className="mp-btn mp-btn-sm"
               onClick={() => setReloadKey((k) => k + 1)}
-              title="MolPly 최신 배포 강제 새로고침"
+              title={isEn ? 'Reload live MolPly embed' : 'MolPly 라이브 에디터 새로고침'}
             >
-              <RefreshCw size={12} /> 새로고침
+              <RefreshCw size={12} /> {isEn ? 'Reload' : '새로고침'}
             </button>
             <button
               type="button"
-              className="adme-btn"
-              style={{ padding: '4px 10px', fontSize: 11.5 }}
+              className={`mp-btn mp-btn-sm ${showUrlConfig ? 'toggle-on' : ''}`}
               onClick={() => setShowUrlConfig((v) => !v)}
-              title="MolPly 라이브 URL 변경 (예: 저장소 이름 변경 시)"
+              title={isEn ? 'Configure MolPly source URL' : 'MolPly 라이브 URL 설정'}
             >
-              <Settings2 size={12} /> URL 설정
+              <Settings2 size={12} /> {isEn ? 'URL' : 'URL 설정'}
+            </button>
+            <button
+              type="button"
+              className="mp-btn mp-btn-sm primary"
+              onClick={onRunAnalysis}
+            >
+              <Play size={11} /> {isEn ? 'Run ADME Analysis' : 'ADME 분석 실행'}
             </button>
           </div>
         </div>
 
+        {/* Subbar: Active SMILES Sync Input */}
+        <div className="mp-card-subbar">
+          <span style={{ fontWeight: 700, color: '#334155', whiteSpace: 'nowrap' }}>SMILES:</span>
+          <input
+            className="mp-input mono"
+            style={{ flex: '1 1 320px', minWidth: 180, padding: '4px 8px', fontSize: 11.5 }}
+            value={smilesDraft}
+            onChange={(e) => onSmilesDraftChange(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') onRunAnalysis();
+            }}
+            placeholder={isEn ? 'Type or paste SMILES and press Enter...' : 'SMILES 입력 후 Enter 또는 캔버스에서 직접 그리기...'}
+            aria-label={isEn ? 'Active SMILES input' : '현재 활성 SMILES'}
+          />
+          <span style={{ fontSize: 11, color: '#64748b' }}>
+            {isEn
+              ? 'Tip: Drawings sync live with ADME · Auto-centers when returning to this tab'
+              : '팁: 캔버스 편집 시 실시간 동기화 · 탭 복귀 시 분자 자동 중앙 정렬'}
+          </span>
+        </div>
+
         {showUrlConfig && (
-          <div className="molply-url-config">
+          <div className="molply-url-bar">
+            <span style={{ fontSize: 11, fontWeight: 700, color: '#475569', whiteSpace: 'nowrap' }}>
+              {isEn ? 'Source URL:' : '라이브 소스:'}
+            </span>
             <input
-              className="adme-input mono"
-              style={{ fontSize: 12, padding: '6px 9px' }}
+              className="mp-input mono"
+              style={{ flex: 1, padding: '4px 8px', fontSize: 11.5 }}
               value={urlDraft}
               onChange={(e) => setUrlDraft(e.target.value)}
               placeholder="https://sbtimlee-git.github.io/molply/"
             />
             <button
               type="button"
-              className="adme-btn primary"
-              style={{ padding: '6px 12px', fontSize: 12 }}
+              className="mp-btn mp-btn-sm primary"
               onClick={() => {
                 onBaseUrlChange(normalizeBaseUrl(urlDraft));
                 setShowUrlConfig(false);
               }}
             >
-              적용
+              {isEn ? 'Apply' : '적용'}
             </button>
             <button
               type="button"
-              className="adme-btn"
-              style={{ padding: '6px 10px', fontSize: 12 }}
+              className="mp-btn mp-btn-sm"
               onClick={() => {
                 setUrlDraft(DEFAULT_MOLPLY_URL);
                 onBaseUrlChange(DEFAULT_MOLPLY_URL);
                 setShowUrlConfig(false);
               }}
             >
-              기본값
+              {isEn ? 'Default' : '기본값'}
             </button>
           </div>
         )}
 
-        <div className="sketcher-frame">
+        <div className="molply-iframe-wrap">
           <iframe
             key={`${baseUrl}_${reloadKey}`}
             ref={iframeRef}

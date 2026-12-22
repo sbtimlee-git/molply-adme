@@ -1302,3 +1302,40 @@ export function renderDiffSvg(parentSmiles: string, candidateSmiles: string, wid
     return '';
   }
 }
+
+/**
+ * Parse uploaded MOL / SDF / SMILES text into canonical SMILES and molecule name.
+ */
+export function parseMoleculeText(text: string, fallbackName = 'Uploaded Molecule'): { smiles: string; name: string } {
+  const trimmed = text.trim();
+  if (!trimmed) {
+    throw new Error('파일 내용이 비어 있습니다.');
+  }
+
+  // Detect MOL/SDF block
+  if (trimmed.includes('V2000') || trimmed.includes('V3000') || trimmed.includes('M  END')) {
+    const firstBlock = trimmed.split('$$$$')[0];
+    const firstLine = firstBlock.split(/\r?\n/)[0]?.trim();
+    const mol = OCL.Molecule.fromMolfile(firstBlock);
+    if (mol.getAllAtoms() === 0) {
+      throw new Error('MOL/SDF 구조를 파싱하지 못했습니다.');
+    }
+    const { canonicalSmiles } = standardizeMolecule(mol.toIsomericSmiles());
+    const cleanName = firstLine && !firstLine.includes('V2000') ? firstLine : fallbackName.replace(/\.(mol|sdf|smi|txt)$/i, '');
+    return { smiles: canonicalSmiles, name: cleanName || 'Uploaded Molecule' };
+  }
+
+  // Otherwise treat first non-empty, non-comment line as SMILES (+ optional whitespace-separated name)
+  const line = trimmed
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .find((l) => l && !l.startsWith('#'));
+  if (!line) {
+    throw new Error('유효한 SMILES 문자열을 찾을 수 없습니다.');
+  }
+  const parts = line.split(/[\s,\t]+/).filter(Boolean);
+  const { canonicalSmiles } = standardizeMolecule(parts[0]);
+  const name = parts.slice(1).join(' ') || fallbackName.replace(/\.(mol|sdf|smi|txt)$/i, '') || 'Uploaded Molecule';
+  return { smiles: canonicalSmiles, name };
+}
+

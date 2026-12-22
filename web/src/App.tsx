@@ -1,20 +1,27 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Activity,
   AlertTriangle,
   Check,
+  ChevronDown,
+  ChevronRight,
   Copy,
   Crosshair,
   Download,
-  FlaskConical,
+  ExternalLink,
+  FileCode2,
+  FileSpreadsheet,
+  FileUp,
   Layers,
+  Lock,
   Play,
+  SlidersHorizontal,
   Sparkles,
-  Wrench,
+  Upload,
 } from 'lucide-react';
 import {
   detectAutoModalityPreset,
   initOclResources,
+  parseMoleculeText,
   predictADME,
   renderDiffSvg,
   renderLiabilitySvg,
@@ -53,93 +60,155 @@ import { MoleculeRegionSelector } from './components/MoleculeRegionSelector';
 import { ParetoChart } from './components/ParetoChart';
 import { RadarChart } from './components/RadarChart';
 
+type Lang = 'ko' | 'en';
+type TabId = 'input' | 'adme' | 'opt' | 'local';
+type ExampleFilter = 'all' | 'small' | 'bro5';
+
 interface ExamplePreset {
-  label: string;
   name: string;
+  titleKo: string;
+  titleEn: string;
   smiles: string;
   group: 'small' | 'bro5';
-  defaultTpp?: TargetProfilePreset;
+  tag1Ko: string;
+  tag1En: string;
+  tag2: string;
+  defaultTpp: TargetProfilePreset;
   defaultLock?: string;
 }
 
 const EXAMPLE_MOLECULES: ExamplePreset[] = [
   {
-    label: '키나아제 리드 예시 (hERG · CYP2D6 주의)',
     name: 'Imatinib-like Lead',
+    titleKo: 'Imatinib-like Lead',
+    titleEn: 'Imatinib-like Lead',
     smiles: 'Cc1ccc(NC(=O)c2ccc(CN3CCN(C)CC3)cc2)cc1',
     group: 'small',
+    tag1Ko: '저분자 Ro5',
+    tag1En: 'Small Ro5',
+    tag2: 'hERG · CYP2D6',
     defaultTpp: 'oral',
   },
   {
-    label: '난용성 지용성 리드 (페닐·t-Bu·Cl)',
     name: 'Lipophilic Lead',
+    titleKo: 'Lipophilic Lead',
+    titleEn: 'Lipophilic Lead',
     smiles: 'CC(C)(C)c1ccc(NC(=O)c2ccc(Cl)cc2)cc1',
     group: 'small',
+    tag1Ko: '저분자 Ro5',
+    tag1En: 'Small Ro5',
+    tag2: 't-Bu · Cl',
     defaultTpp: 'oral',
     defaultLock: 'c1ccc(NC(=O)c2ccccc2)cc1',
   },
   {
-    label: '대사 취약 O-Me / 티오펜 리드',
     name: 'Metabolic-Labile Lead',
+    titleKo: 'Metabolic-Labile Lead',
+    titleEn: 'Metabolic-Labile Lead',
     smiles: 'COc1ccc(NC(=O)c2cccs2)c(OC)c1',
     group: 'small',
+    tag1Ko: '저분자 Ro5',
+    tag1En: 'Small Ro5',
+    tag2: 'O-Me · Thiophene',
     defaultTpp: 'oral',
   },
   {
-    label: '독성 경고 포함 리드 (니트로·아닐린)',
     name: 'Alert-Containing Lead',
+    titleKo: 'Alert-Containing Lead',
+    titleEn: 'Alert-Containing Lead',
     smiles: 'Nc1ccc(Cc2ccc([N+](=O)[O-])cc2)cc1',
     group: 'small',
+    tag1Ko: '저분자 Ro5',
+    tag1En: 'Small Ro5',
+    tag2: 'PAINS · Nitro',
     defaultTpp: 'oral',
   },
   {
-    label: 'CNS 리드 ((S)-Ibuprofen · 카복실산)',
     name: '(S)-Ibuprofen',
+    titleKo: '(S)-Ibuprofen',
+    titleEn: '(S)-Ibuprofen',
     smiles: 'CC(C)Cc1ccc([C@H](C)C(=O)O)cc1',
     group: 'small',
+    tag1Ko: 'CNS 저분자',
+    tag1En: 'CNS Small',
+    tag2: 'COOH · pH 7.4',
     defaultTpp: 'cns',
   },
   {
-    label: '아스피린 (참고 표준)',
     name: 'Aspirin',
+    titleKo: 'Aspirin',
+    titleEn: 'Aspirin',
     smiles: 'CC(=O)Oc1ccccc1C(=O)O',
     group: 'small',
+    tag1Ko: '저분자 Ro5',
+    tag1En: 'Small Ro5',
+    tag2: 'MW 180.2',
     defaultTpp: 'oral',
   },
-  // ---- Medium-Sized / bRo5 Examples ----
   {
-    label: '🧬 PROTAC 예시 (CRBN-PEG3 링커 · MW 704 · RotB 17)',
     name: 'PROTAC-PEG3 Lead',
+    titleKo: 'PROTAC-PEG3 Lead',
+    titleEn: 'PROTAC-PEG3 Lead',
     smiles: 'O=C1CCC(N2C(=O)c3ccc(NCCOCCOCCOCCNC(=O)c4ccc(Oc5ccc(C#N)c(Cl)c5)cc4)cc3C2=O)C(=O)N1',
     group: 'bro5',
+    tag1Ko: 'PROTAC bRo5',
+    tag1En: 'PROTAC bRo5',
+    tag2: 'MW 704 · RotB 17',
     defaultTpp: 'protac',
   },
   {
-    label: '💍 고리형 펩타이드 예시 (18원 매크로사이클 · 노출 NH 4개)',
     name: 'Cyclic Hexapeptide Lead',
+    titleKo: 'Cyclic Hexapeptide',
+    titleEn: 'Cyclic Hexapeptide',
     smiles: 'CC(C)C[C@@H]1NC(=O)[C@H](C)NC(=O)[C@H](Cc2ccccc2)N(C)C(=O)[C@@H]2CCCN2C(=O)[C@H](C(C)C)NC(=O)[C@H](Cc2ccc(O)cc2)NC1=O',
     group: 'bro5',
+    tag1Ko: 'Cyclic Peptide',
+    tag1En: 'Cyclic Peptide',
+    tag2: '18-Ring · NH 4',
     defaultTpp: 'cyclic_peptide',
   },
   {
-    label: '⭕ 매크로사이클 bRo5 리드 (16원 고리 · MW 547)',
     name: 'Macrocycle bRo5 Lead',
+    titleKo: 'Macrocycle bRo5 Lead',
+    titleEn: 'Macrocycle bRo5 Lead',
     smiles: 'COc1ccc2c(c1)NC(=O)c1cc(OCc3ccccc3)ccc1OCCOCc1cnc(F)c(c1)NC2=O',
     group: 'bro5',
+    tag1Ko: 'Macrocycle',
+    tag1En: 'Macrocycle',
+    tag2: '16-Ring · MW 547',
     defaultTpp: 'macrocycle',
   },
 ];
+
+const TPP_LABELS_EN: Record<TargetProfilePreset, string> = {
+  oral: 'Oral Small Molecule (Ro5)',
+  cns: 'CNS / BBB-Penetrant',
+  high_solubility: 'High-Solubility Lead',
+  protac: 'PROTAC / Degrader (bRo5)',
+  cyclic_peptide: 'Cyclic Peptide (bRo5)',
+  macrocycle: 'Macrocycle (bRo5)',
+};
+
+const STRATEGY_LABELS_EN: Record<ModificationStrategyGroup, string> = {
+  all: 'All Strategies',
+  polar: 'Polarity / LogS',
+  metabolic: 'Metabolic Block',
+  rigid_3d: 'Rigid / 3D Linker',
+  heteroatom: 'Heteroatom / N-Scan',
+  permeability: 'Permeability / Masking',
+  simplify: 'Simplify / Alert Removal',
+};
 
 interface HistoryEntry {
   round: number;
   name: string;
   smiles: string;
   mpo: number;
+  isBro5: boolean;
 }
 
-type TabId = 'input' | 'adme' | 'opt' | 'local';
-
 const MOLPLY_URL_STORAGE_KEY = 'molply_adme_molply_url';
+const PPTX_DOWNLOAD_URL = 'https://sbtimlee-git.github.io/molply-adme/MolPly_ADME_Presentation.pptx';
 
 function downloadTextFile(content: string, filename: string, mime: string) {
   const blob = new Blob([content], { type: mime });
@@ -154,11 +223,48 @@ function downloadTextFile(content: string, filename: string, mime: string) {
 }
 
 export const App: React.FC = () => {
+  const isDevChannel =
+    (typeof __APP_CHANNEL__ !== 'undefined' && __APP_CHANNEL__ === 'dev') ||
+    (typeof window !== 'undefined' && window.location.pathname.includes('/dev'));
+
+  const [lang, setLang] = useState<Lang>('ko');
+  const isEn = lang === 'en';
+
   const [activeTab, setActiveTab] = useState<TabId>('input');
   const [modalityMode, setModalityMode] = useState<ModalityStandardMode>('auto');
   const [smallPreset, setSmallPreset] = useState<TargetProfilePreset>('oral');
   const [mediumPreset, setMediumPreset] = useState<TargetProfilePreset>('protac');
   const [ph, setPh] = useState<number>(7.4);
+
+  // Sidebar folder & filter states (matching MolPly-LCMS)
+  const [historyOpen, setHistoryOpen] = useState<boolean>(false);
+  const [examplesOpen, setExamplesOpen] = useState<boolean>(true);
+  const [exampleFilter, setExampleFilter] = useState<ExampleFilter>('all');
+  const [quickSmiles, setQuickSmiles] = useState<string>('');
+
+  // Collapsible card states (matching MolPly-LCMS accordion UX)
+  const [livePreviewOpen, setLivePreviewOpen] = useState<boolean>(true);
+  const [bro5PanelOpen, setBro5PanelOpen] = useState<boolean>(true);
+  const [issuesPanelOpen, setIssuesPanelOpen] = useState<boolean>(true);
+  const [tablePanelOpen, setTablePanelOpen] = useState<boolean>(true);
+  const [chartsPanelOpen, setChartsPanelOpen] = useState<boolean>(true);
+  const [advancedOptOpen, setAdvancedOptOpen] = useState<boolean>(false);
+
+  // Header dropdowns & drag-drop + toast
+  const [openMenu, setOpenMenu] = useState<'import' | 'export' | null>(null);
+  const [isDraggingFile, setIsDraggingFile] = useState<boolean>(false);
+  const [toast, setToast] = useState<{ msg: string; error?: boolean } | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const menuAreaRef = useRef<HTMLDivElement | null>(null);
+
+  const showToast = useCallback((msg: string, error = false) => {
+    setToast({ msg, error });
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current);
+    }
+    toastTimerRef.current = window.setTimeout(() => setToast(null), 2600);
+  }, []);
 
   const [molplyUrl, setMolplyUrl] = useState<string>(() => {
     try {
@@ -188,6 +294,7 @@ export const App: React.FC = () => {
   // Interactive 2D Site / Region Selection state
   const [selectedAtomIndices, setSelectedAtomIndices] = useState<number[]>([]);
   const [selectionMode, setSelectionMode] = useState<RegionSelectionMode>('modify');
+  const [showLiabilities, setShowLiabilities] = useState<boolean>(true);
   const [strategyFilter, setStrategyFilter] = useState<ModificationStrategyGroup>('all');
   const [sortMode, setSortMode] = useState<CandidateSortMode>('diverse');
 
@@ -249,13 +356,23 @@ export const App: React.FC = () => {
     });
     return () => {
       active = false;
-      if (liveDebounceRef.current !== null) {
-        window.clearTimeout(liveDebounceRef.current);
-      }
+      if (liveDebounceRef.current !== null) window.clearTimeout(liveDebounceRef.current);
+      if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
     };
   }, []);
 
-  // Whenever returning to Tab 1 (1. 분자 입력), automatically fit & center the molecule on the visible MolPly canvas!
+  // Close header dropdowns on outside click
+  useEffect(() => {
+    const onDocClick = (e: MouseEvent) => {
+      if (menuAreaRef.current && !menuAreaRef.current.contains(e.target as Node)) {
+        setOpenMenu(null);
+      }
+    };
+    document.addEventListener('mousedown', onDocClick);
+    return () => document.removeEventListener('mousedown', onDocClick);
+  }, []);
+
+  // Whenever returning to Tab 1 (Sketcher), automatically fit & center the molecule on the visible MolPly canvas!
   useEffect(() => {
     if (activeTab === 'input' && prevTabRef.current !== 'input') {
       let timer: number | null = null;
@@ -343,10 +460,10 @@ export const App: React.FC = () => {
     return counts;
   }, [optResult]);
 
-  const recordHistory = useCallback((smi: string, name: string, mpo: number) => {
+  const recordHistory = useCallback((smi: string, name: string, mpo: number, isBro5Val: boolean) => {
     setHistory((prev) => {
       if (prev.length > 0 && prev[prev.length - 1].smiles === smi) return prev;
-      return [...prev.slice(-7), { round: prev.length + 1, name, smiles: smi, mpo }];
+      return [...prev.slice(-11), { round: prev.length + 1, name, smiles: smi, mpo, isBro5: isBro5Val }];
     });
   }, []);
 
@@ -374,7 +491,8 @@ export const App: React.FC = () => {
       pushToMolply = true,
       nextTab?: TabId,
       exampleName = '',
-      exampleDefaultTpp?: TargetProfilePreset
+      exampleDefaultTpp?: TargetProfilePreset,
+      notifyMsg?: string
     ) => {
       try {
         if (exampleDefaultTpp) {
@@ -401,28 +519,44 @@ export const App: React.FC = () => {
         if (pushToMolply) {
           molplyRef.current?.loadMolecule(rep.smiles, name);
         }
-        recordHistory(rep.smiles, name, rep.mpoScore);
+        recordHistory(rep.smiles, name, rep.mpoScore, isBro5Preset(effectiveForMol));
         if (nextTab) setActiveTab(nextTab);
+        if (notifyMsg) showToast(notifyMsg);
       } catch (err) {
-        setErrorMsg(err instanceof Error ? err.message : '유효하지 않은 SMILES입니다.');
+        const msg = err instanceof Error ? err.message : '유효하지 않은 SMILES입니다.';
+        setErrorMsg(msg);
+        showToast(msg, true);
       }
     },
-    [modalityMode, resolveTppForSmiles, ph, recordHistory]
+    [modalityMode, resolveTppForSmiles, ph, recordHistory, showToast]
   );
 
-  // Real-time sync as user draws in live MolPly iframe (debounced to keep drawing smooth)
+  const handleSelectExample = useCallback(
+    (ex: ExamplePreset) => {
+      setLockedSmarts(ex.defaultLock ?? '');
+      applyMolecule(
+        ex.smiles,
+        ex.name,
+        true,
+        undefined,
+        ex.name,
+        ex.defaultTpp,
+        isEn ? `Loaded ${ex.name}` : `${ex.name} 예시 분자를 불러왔습니다.`
+      );
+    },
+    [applyMolecule, isEn]
+  );
+
   const handleMolplyLiveChange = useCallback(
     (payload: MolPlyPayload) => {
       const smi = payload.smiles?.trim();
       if (!smi) return;
       try {
         const { canonicalSmiles } = standardizeMolecule(smi);
-        // Ignore echo events (e.g. from recenter() or initial load) when canonical structure hasn't changed
         if (canonicalSmiles === currentSmilesRef.current) {
           return;
         }
       } catch {
-        // Ignore transient invalid drawing states
         return;
       }
 
@@ -460,16 +594,22 @@ export const App: React.FC = () => {
     [modalityMode, smallPreset, mediumPreset, ph]
   );
 
-  // Explicit Apply/Export click inside MolPly iframe -> record history & jump to ADME tab
   const handleMolplyExport = useCallback(
     (payload: MolPlyPayload) => {
       if (!payload.smiles?.trim()) return;
-      applyMolecule(payload.smiles.trim(), payload.name || 'MolPly Molecule', false, 'adme');
+      applyMolecule(
+        payload.smiles.trim(),
+        payload.name || 'MolPly Molecule',
+        false,
+        'adme',
+        '',
+        undefined,
+        isEn ? 'Synced structure from MolPly' : 'MolPly 구조를 반영했습니다.'
+      );
     },
-    [applyMolecule]
+    [applyMolecule, isEn]
   );
 
-  // Clicking "ADME 분석 실행" on Tab 1: only push to MolPly if user manually typed a different SMILES in the text box
   const handleRunFromDraft = useCallback(() => {
     let shouldPush = true;
     try {
@@ -483,13 +623,74 @@ export const App: React.FC = () => {
     applyMolecule(smilesDraft, currentName || 'Custom Molecule', shouldPush, 'adme', selectedExampleName);
   }, [smilesDraft, currentName, selectedExampleName, applyMolecule]);
 
+  const handleQuickSmilesSubmit = useCallback(() => {
+    const trimmed = quickSmiles.trim();
+    if (!trimmed) return;
+    applyMolecule(
+      trimmed,
+      'Custom SMILES',
+      true,
+      activeTab === 'local' ? 'adme' : undefined,
+      '',
+      undefined,
+      isEn ? 'Loaded custom SMILES' : '입력한 SMILES를 불러왔습니다.'
+    );
+    setQuickSmiles('');
+  }, [quickSmiles, applyMolecule, activeTab, isEn]);
+
+  const handleFileLoad = useCallback(
+    (file: File) => {
+      const reader = new FileReader();
+      reader.onload = () => {
+        try {
+          const text = typeof reader.result === 'string' ? reader.result : '';
+          const parsed = parseMoleculeText(text, file.name);
+          applyMolecule(
+            parsed.smiles,
+            parsed.name,
+            true,
+            undefined,
+            '',
+            undefined,
+            isEn ? `Imported ${parsed.name}` : `${parsed.name} 파일을 불러왔습니다.`
+          );
+        } catch (err) {
+          showToast(err instanceof Error ? err.message : '파일을 읽을 수 없습니다.', true);
+        }
+      };
+      reader.readAsText(file);
+    },
+    [applyMolecule, showToast, isEn]
+  );
+
+  const handlePasteClipboardSmiles = useCallback(async () => {
+    setOpenMenu(null);
+    try {
+      const text = (await navigator.clipboard.readText()).trim();
+      if (!text) {
+        showToast(isEn ? 'Clipboard is empty.' : '클립보드가 비어 있습니다.', true);
+        return;
+      }
+      const parsed = parseMoleculeText(text, 'Clipboard Molecule');
+      applyMolecule(
+        parsed.smiles,
+        parsed.name,
+        true,
+        undefined,
+        '',
+        undefined,
+        isEn ? 'Loaded structure from clipboard' : '클립보드에서 구조를 불러왔습니다.'
+      );
+    } catch {
+      showToast(isEn ? 'Unable to read clipboard.' : '클립보드 내용을 읽을 수 없습니다.', true);
+    }
+  }, [applyMolecule, showToast, isEn]);
+
   const handleSelectRegion = useCallback((atoms: number[]) => {
     setSelectedAtomIndices(atoms);
     setStrategyFilter('all');
     setCompareRank(1);
-    if (atoms.length > 0) {
-      setSortMode('diverse');
-    }
+    if (atoms.length > 0) setSortMode('diverse');
   }, []);
 
   const handleJumpToRegionOpt = useCallback((atoms: number[]) => {
@@ -508,14 +709,29 @@ export const App: React.FC = () => {
     });
   };
 
-  const handleCopy = async (smi: string) => {
+  const handleCopy = async (text: string, label?: string) => {
     try {
-      await navigator.clipboard.writeText(smi);
-      setCopiedSmi(smi);
-      setTimeout(() => setCopiedSmi((cur) => (cur === smi ? null : cur)), 1400);
+      await navigator.clipboard.writeText(text);
+      setCopiedSmi(text);
+      setTimeout(() => setCopiedSmi((cur) => (cur === text ? null : cur)), 1400);
+      showToast(label || (isEn ? 'Copied to clipboard' : '클립보드에 복사되었습니다.'));
     } catch {
-      // ignore
+      showToast(isEn ? 'Copy failed' : '복사에 실패했습니다.', true);
     }
+  };
+
+  const handleExportCsv = () => {
+    setOpenMenu(null);
+    if (!displayedOptResult) return;
+    downloadTextFile(exportCandidatesToCsv(displayedOptResult), 'molply_adme_candidates.csv', 'text/csv;charset=utf-8');
+    showToast(isEn ? 'Exported molply_adme_candidates.csv' : 'molply_adme_candidates.csv 내보내기 완료');
+  };
+
+  const handleExportSdf = () => {
+    setOpenMenu(null);
+    if (!displayedOptResult) return;
+    downloadTextFile(exportCandidatesToSdf(displayedOptResult), 'molply_adme_candidates.sdf', 'chemical/x-mdl-sdfile');
+    showToast(isEn ? 'Exported DockStudio-ready SDF' : 'DockStudio 호환 SDF 내보내기 완료');
   };
 
   const comparedCand = useMemo(() => {
@@ -526,1007 +742,1808 @@ export const App: React.FC = () => {
   const bro5Mode = isBro5Preset(tpp);
   const autoIsBro5 = isBro5Preset(autoDetectedTpp);
 
-  const renderModalityStandardBar = () => (
-    <div className="modality-bar">
-      <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-        <span style={{ fontSize: 12.5, fontWeight: 800, color: '#0f172a' }}>📐 ADME 해석 기준:</span>
-        <div className="modality-seg-group" role="group" aria-label="저분자 중분자 기준 선택">
-          <button
-            type="button"
-            className={`modality-seg-btn ${modalityMode === 'auto' ? 'active-auto' : ''}`}
-            onClick={() => handleSwitchModalityMode('auto')}
-            title="분자량(MW)과 고리 크기(매크로사이클)를 분석해 저분자/중분자 기준을 자동으로 전환합니다"
-          >
-            🔄 자동 판별
-          </button>
-          <button
-            type="button"
-            className={`modality-seg-btn ${modalityMode === 'small' ? 'active-small' : ''}`}
-            onClick={() => handleSwitchModalityMode('small')}
-            title="항상 저분자(Small Molecule · Lipinski Ro5 / CNS / 고용해도) 기준으로 해석합니다"
-          >
-            💊 저분자 기준 (Ro5)
-          </button>
-          <button
-            type="button"
-            className={`modality-seg-btn ${modalityMode === 'medium' ? 'active-medium' : ''}`}
-            onClick={() => handleSwitchModalityMode('medium')}
-            title="항상 중분자(PROTAC · 고리형 펩타이드 · 매크로사이클 bRo5) 기준으로 해석합니다"
-          >
-            🧬 중분자 기준 (bRo5)
-          </button>
-        </div>
-      </div>
+  const filteredExamples = useMemo(() => {
+    if (exampleFilter === 'all') return EXAMPLE_MOLECULES;
+    return EXAMPLE_MOLECULES.filter((e) => e.group === exampleFilter);
+  }, [exampleFilter]);
 
-      <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-        {modalityMode === 'small' && (
-          <select
-            className="adme-select"
-            style={{ width: 'auto', padding: '5px 10px', fontSize: 12, fontWeight: 700 }}
-            value={smallPreset}
-            onChange={(e) => {
-              setSmallPreset(e.target.value as TargetProfilePreset);
-              setSelectedCats([]);
-            }}
-            aria-label="저분자 세부 프로파일"
-          >
-            {SMALL_MOLECULE_PRESETS.map((k) => (
-              <option key={k} value={k}>
-                세부: {TPP_LABELS[k]}
-              </option>
-            ))}
-          </select>
-        )}
-        {modalityMode === 'medium' && (
-          <select
-            className="adme-select"
-            style={{ width: 'auto', padding: '5px 10px', fontSize: 12, fontWeight: 700 }}
-            value={mediumPreset}
-            onChange={(e) => {
-              setMediumPreset(e.target.value as TargetProfilePreset);
-              setSelectedCats([]);
-            }}
-            aria-label="중분자 세부 프로파일"
-          >
-            {MEDIUM_MOLECULE_PRESETS.map((k) => (
-              <option key={k} value={k}>
-                세부: {TPP_LABELS[k]}
-              </option>
-            ))}
-          </select>
-        )}
-        <span className={`pill ${bro5Mode ? 'pill-purple' : 'pill-blue'}`} style={{ fontSize: 12 }}>
-          현재 적용: {bro5Mode ? '🧬 중분자' : '💊 저분자'} · {TPP_SHORT_LABELS[tpp]}
-          {modalityMode === 'auto' ? ' (자동)' : ' (수동 고정)'}
-          {report ? ` · MW ${report.physchem.mw.toFixed(1)}` : ''}
-        </span>
-      </div>
-    </div>
-  );
+  const tppLabel = (k: TargetProfilePreset) => (isEn ? TPP_LABELS_EN[k] : TPP_LABELS[k]);
+  const strategyLabel = (g: ModificationStrategyGroup) => (isEn ? STRATEGY_LABELS_EN[g] : STRATEGY_GROUP_LABELS[g]);
+  const mpoColor = (score: number) => (score >= 75 ? '#059669' : score >= 58 ? '#d97706' : '#e11d48');
 
   return (
-    <div className="adme-page">
-      {/* Top Header */}
-      <header className="adme-topbar">
-        <div className="adme-brand">
-          <h1>
-            <FlaskConical size={22} color="#5eead4" />
-            MolPly-ADME
-          </h1>
-          <p>
-            MolPly 2D 실시간 연동 · 저분자(Ro5) &amp; 중분자(PROTAC·고리형 펩타이드·매크로사이클 bRo5) ADME(+Tox) · 위치/영역 지정 구조 변형 추천
-          </p>
+    <div
+      className="mp-page"
+      onDragOver={(e) => {
+        e.preventDefault();
+        if (!isDraggingFile) setIsDraggingFile(true);
+      }}
+      onDragLeave={(e) => {
+        if (e.currentTarget.contains(e.relatedTarget as Node)) return;
+        setIsDraggingFile(false);
+      }}
+      onDrop={(e) => {
+        e.preventDefault();
+        setIsDraggingFile(false);
+        const f = e.dataTransfer.files?.[0];
+        if (f) handleFileLoad(f);
+      }}
+    >
+      {/* Hidden File Input for MOL/SDF/SMI Import */}
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept=".mol,.sdf,.smi,.smiles,.txt"
+        style={{ display: 'none' }}
+        onChange={(e) => {
+          const f = e.target.files?.[0];
+          if (f) handleFileLoad(f);
+          e.target.value = '';
+        }}
+      />
+
+      {/* =================================================================== */}
+      {/* TOP STICKY HEADER — Exact MolPly-LCMS 3-column minimal white bar    */}
+      {/* =================================================================== */}
+      <header className="mp-header">
+        <div className="mp-brand">
+          <div className="mp-brand-icon" aria-hidden="true">
+            AD
+          </div>
+          <h1 className="mp-brand-title">MolPly-ADME</h1>
+          {isDevChannel && (
+            <span className="mp-dev-badge" title="Development preview channel (/dev/)">
+              DEV
+            </span>
+          )}
         </div>
-        <div className="adme-top-actions">
-          <select
-            className="adme-top-select"
-            value={modalityMode}
-            onChange={(e) => handleSwitchModalityMode(e.target.value as ModalityStandardMode)}
-            title="저분자 / 중분자 기준 모드"
-          >
-            <option value="auto">기준: 🔄 자동 판별 ({bro5Mode ? '중분자' : '저분자'})</option>
-            <option value="small">기준: 💊 저분자 고정 (Ro5)</option>
-            <option value="medium">기준: 🧬 중분자 고정 (bRo5)</option>
-          </select>
-          <select
-            className="adme-top-select"
-            value={tpp}
-            onChange={(e) => handleSelectExplicitTpp(e.target.value as TargetProfilePreset)}
-            title="세부 목표 모달리티 / 프로파일 (TPP)"
-          >
-            <optgroup label="저분자 기준 (Small Molecule · Ro5)">
-              <option value="oral">TPP: {TPP_LABELS.oral}</option>
-              <option value="cns">TPP: {TPP_LABELS.cns}</option>
-              <option value="high_solubility">TPP: {TPP_LABELS.high_solubility}</option>
-            </optgroup>
-            <optgroup label="중분자 기준 (Medium-Sized · bRo5)">
-              <option value="protac">TPP: {TPP_LABELS.protac}</option>
-              <option value="cyclic_peptide">TPP: {TPP_LABELS.cyclic_peptide}</option>
-              <option value="macrocycle">TPP: {TPP_LABELS.macrocycle}</option>
-            </optgroup>
-          </select>
-          <select
-            className="adme-top-select"
-            value={ph}
-            onChange={(e) => setPh(Number(e.target.value))}
-            title="생리적 pH"
-          >
-            <option value={7.4}>생리적 pH 7.4</option>
-            <option value={6.5}>장내 pH 6.5</option>
-            <option value={5.0}>약산성 pH 5.0</option>
-          </select>
-          <a
-            className="adme-top-link"
-            href="https://github.com/sbtimlee-git/molply-adme"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            GitHub ↗
-          </a>
-        </div>
-      </header>
 
-      <main className="adme-shell">
-        {/* Optimization History Bar */}
-        {history.length > 0 && (
-          <div className="history-bar">
-            <span style={{ fontWeight: 700, color: '#475569' }}>🧬 DMTA 히스토리:</span>
-            {history.map((h) => (
-              <button
-                key={`${h.round}_${h.smiles}`}
-                type="button"
-                className="cat-chip"
-                onClick={() => applyMolecule(h.smiles, h.name, true)}
-              >
-                R{h.round} · {h.name} (MPO {h.mpo.toFixed(1)})
-              </button>
-            ))}
-          </div>
-        )}
-
-        {/* Mismatch Notice Banner when user manually locked Small vs Medium opposite to molecule structure */}
-        {report && modalityMode === 'medium' && !autoIsBro5 && (
-          <div className="bro5-banner">
-            <div>
-              <strong>💡 저분자 구조 감지 (MW {report.physchem.mw.toFixed(1)} Da):</strong> 현재 수동으로{' '}
-              <strong>중분자 기준({TPP_SHORT_LABELS[tpp]})</strong>이 선택되어 있습니다. 저분자 기준으로 전환할까요?
-            </div>
-            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-              <button
-                type="button"
-                className="adme-btn primary"
-                style={{ padding: '5px 11px', fontSize: 12 }}
-                onClick={() => handleSwitchModalityMode('small')}
-              >
-                💊 저분자 기준 (Ro5)으로 전환
-              </button>
-              <button
-                type="button"
-                className="adme-btn"
-                style={{ padding: '5px 10px', fontSize: 12 }}
-                onClick={() => handleSwitchModalityMode('auto')}
-              >
-                🔄 자동 판별 켜기
-              </button>
-            </div>
-          </div>
-        )}
-
-        {report && modalityMode === 'small' && autoIsBro5 && (
-          <div className="bro5-banner">
-            <div>
-              <strong>💡 중분자(bRo5) 구조 감지 (MW {report.physchem.mw.toFixed(1)} Da):</strong> 현재 수동으로{' '}
-              <strong>저분자 기준({TPP_SHORT_LABELS[tpp]})</strong>이 선택되어 있습니다. 중분자 기준으로 전환할까요?
-            </div>
-            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-              <button
-                type="button"
-                className="adme-btn primary"
-                style={{ padding: '5px 11px', fontSize: 12 }}
-                onClick={() => handleSwitchModalityMode('medium')}
-              >
-                🧬 중분자 기준 ({TPP_SHORT_LABELS[autoDetectedTpp]})으로 전환
-              </button>
-              <button
-                type="button"
-                className="adme-btn"
-                style={{ padding: '5px 10px', fontSize: 12 }}
-                onClick={() => handleSwitchModalityMode('auto')}
-              >
-                🔄 자동 판별 켜기
-              </button>
-            </div>
-          </div>
-        )}
-
-        {/* Navigation Tabs */}
-        <nav className="adme-tabs">
+        <nav className="mp-tabs" aria-label="Main views">
           <button
             type="button"
-            className={`adme-tab ${activeTab === 'input' ? 'active' : ''}`}
+            className={`mp-tab-btn ${activeTab === 'input' ? 'active' : ''}`}
             onClick={() => setActiveTab('input')}
           >
-            1. 분자 입력 (MolPly)
+            {isEn ? 'Sketcher' : '분자 입력'}
           </button>
           <button
             type="button"
-            className={`adme-tab ${activeTab === 'adme' ? 'active' : ''}`}
+            className={`mp-tab-btn ${activeTab === 'adme' ? 'active' : ''}`}
             onClick={() => setActiveTab('adme')}
           >
-            <Activity size={15} />
-            2. ADME(+T) 예측 &amp; 진단
-            {report && (
-              <span className={`pill ${report.mpoScore >= 75 ? 'pill-green' : report.mpoScore >= 58 ? 'pill-amber' : 'pill-red'}`}>
-                MPO {report.mpoScore.toFixed(1)}
-              </span>
-            )}
-            <span className={`pill ${bro5Mode ? 'pill-purple' : 'pill-blue'}`}>
-              {bro5Mode ? TPP_SHORT_LABELS[tpp] : '저분자 Ro5'}
-            </span>
+            {isEn ? 'ADME Analysis' : 'ADME 분석'}
+            {report && <span className="mp-tab-count mono">{report.mpoScore.toFixed(0)}</span>}
           </button>
           <button
             type="button"
-            className={`adme-tab ${activeTab === 'opt' ? 'active' : ''}`}
+            className={`mp-tab-btn ${activeTab === 'opt' ? 'active' : ''}`}
             onClick={() => setActiveTab('opt')}
           >
-            <Sparkles size={15} />
-            3. 위치/영역 지정 &amp; 구조 변형 추천
-            {optResult && (
-              <span className="pill pill-purple">{optResult.totalGenerated}건</span>
-            )}
+            {isEn ? 'Modification' : '구조 변형'}
+            {optResult && <span className="mp-tab-count mono">{optResult.totalGenerated}</span>}
           </button>
           <button
             type="button"
-            className={`adme-tab ${activeTab === 'local' ? 'active' : ''}`}
+            className={`mp-tab-btn ${activeTab === 'local' ? 'active' : ''}`}
             onClick={() => setActiveTab('local')}
           >
-            <Wrench size={15} />
-            4. ADMET-AI / DockStudio 확장
+            {isEn ? 'Method & Info' : '메서드 · 확장'}
           </button>
         </nav>
 
-        {errorMsg && (
-          <div className="issue-card fail" style={{ marginBottom: 14 }}>
-            <strong>오류:</strong> {errorMsg}
+        <div className="mp-actions" ref={menuAreaRef}>
+          <div className="mp-lang-switch" role="group" aria-label="Language">
+            <button
+              type="button"
+              className={`mp-lang-btn ${lang === 'ko' ? 'active' : ''}`}
+              onClick={() => setLang('ko')}
+            >
+              KR
+            </button>
+            <button
+              type="button"
+              className={`mp-lang-btn ${lang === 'en' ? 'active' : ''}`}
+              onClick={() => setLang('en')}
+            >
+              EN
+            </button>
           </div>
-        )}
 
-        {/* =============================================================== */}
-        {/* TAB 1: LIVE MOLPLY IFRAME INPUT (kept full-size offscreen)      */}
-        {/* =============================================================== */}
-        <div className={activeTab === 'input' ? '' : 'tab-keepalive-hidden'}>
-          <div className="adme-card" style={{ marginBottom: 12 }}>
-            {renderModalityStandardBar()}
+          {/* Primary Blue Import Dropdown (matches MolPly-LCMS Upload ▾) */}
+          <div className="mp-dropdown">
+            <button
+              type="button"
+              className="mp-btn primary"
+              onClick={() => setOpenMenu((m) => (m === 'import' ? null : 'import'))}
+            >
+              {isEn ? 'Import' : '불러오기'} <ChevronDown size={13} />
+            </button>
+            {openMenu === 'import' && (
+              <div className="mp-dropdown-menu">
+                <div className="mp-dropdown-label">{isEn ? 'Load Structure' : '구조 불러오기'}</div>
+                <button
+                  type="button"
+                  className="mp-dropdown-item"
+                  onClick={() => {
+                    setOpenMenu(null);
+                    fileInputRef.current?.click();
+                  }}
+                >
+                  <FileUp size={14} /> {isEn ? 'Upload MOL / SDF / SMI…' : 'MOL / SDF / SMI 파일 열기…'}
+                </button>
+                <button type="button" className="mp-dropdown-item" onClick={handlePasteClipboardSmiles}>
+                  <Copy size={14} /> {isEn ? 'Paste SMILES from Clipboard' : '클립보드 SMILES 붙여넣기'}
+                </button>
+                <div className="mp-dropdown-sep" />
+                <div className="mp-dropdown-label">{isEn ? 'Quick Presets' : '빠른 예시'}</div>
+                {[EXAMPLE_MOLECULES[0], EXAMPLE_MOLECULES[6], EXAMPLE_MOLECULES[7]].map((ex) => (
+                  <button
+                    key={ex.name}
+                    type="button"
+                    className="mp-dropdown-item"
+                    onClick={() => {
+                      setOpenMenu(null);
+                      handleSelectExample(ex);
+                    }}
+                  >
+                    <Sparkles size={13} /> {ex.name}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
 
-            <div className="adme-controls-row" style={{ marginBottom: 4 }}>
-              <div className="adme-field">
-                <label>예시 리드 분자 불러오기 (저분자 · PROTAC · 고리형 펩타이드 · 매크로사이클)</label>
-                <select
-                  className="adme-select"
-                  value={selectedExampleName}
-                  onChange={(e) => {
-                    const found = EXAMPLE_MOLECULES.find((m) => m.name === e.target.value);
-                    if (found) {
-                      setLockedSmarts(found.defaultLock ?? '');
-                      applyMolecule(found.smiles, found.name, true, undefined, found.name, found.defaultTpp);
+          {/* Secondary White Export Dropdown (matches MolPly-LCMS Export ▾) */}
+          <div className="mp-dropdown">
+            <button
+              type="button"
+              className="mp-btn"
+              onClick={() => setOpenMenu((m) => (m === 'export' ? null : 'export'))}
+            >
+              {isEn ? 'Export' : '내보내기'} <ChevronDown size={13} />
+            </button>
+            {openMenu === 'export' && (
+              <div className="mp-dropdown-menu">
+                <div className="mp-dropdown-label">{isEn ? 'Export Results' : '결과 내보내기'}</div>
+                <button type="button" className="mp-dropdown-item" onClick={handleExportCsv}>
+                  <FileSpreadsheet size={14} /> {isEn ? 'Candidates CSV (.csv)' : '변형 후보 CSV 다운로드'}
+                </button>
+                <button type="button" className="mp-dropdown-item" onClick={handleExportSdf}>
+                  <Download size={14} /> {isEn ? 'DockStudio Multi-SDF (.sdf)' : 'DockStudio 호환 SDF 다운로드'}
+                </button>
+                <button
+                  type="button"
+                  className="mp-dropdown-item"
+                  onClick={() => {
+                    setOpenMenu(null);
+                    if (report) handleCopy(report.smiles, isEn ? 'Copied canonical SMILES' : '정규화 SMILES 복사됨');
+                  }}
+                >
+                  <Copy size={14} /> {isEn ? 'Copy Canonical SMILES' : '현재 SMILES 복사'}
+                </button>
+                <button
+                  type="button"
+                  className="mp-dropdown-item"
+                  onClick={() => {
+                    setOpenMenu(null);
+                    if (report) {
+                      downloadTextFile(
+                        JSON.stringify(report, null, 2),
+                        `${(report.name || 'molecule').replace(/\s+/g, '_')}_adme.json`,
+                        'application/json'
+                      );
+                      showToast(isEn ? 'Exported ADME JSON report' : 'ADME JSON 리포트 저장 완료');
                     }
                   }}
                 >
-                  <option value="">(직접 그린 구조)</option>
-                  <optgroup label="저분자 예시 (Small Molecule · Ro5)">
-                    {EXAMPLE_MOLECULES.filter((ex) => ex.group === 'small').map((ex) => (
-                      <option key={ex.name} value={ex.name}>
-                        {ex.label}
-                      </option>
-                    ))}
-                  </optgroup>
-                  <optgroup label="중분자 예시 (PROTAC · Cyclic Peptide · Macrocycle bRo5)">
-                    {EXAMPLE_MOLECULES.filter((ex) => ex.group === 'bro5').map((ex) => (
-                      <option key={ex.name} value={ex.name}>
-                        {ex.label}
-                      </option>
-                    ))}
-                  </optgroup>
-                </select>
-              </div>
-
-              <div className="adme-field">
-                <label>현재 활성 SMILES (MolPly 캔버스 편집 시 실시간 동기화 · 직접 입력 가능)</label>
-                <input
-                  className="adme-input mono"
-                  value={smilesDraft}
-                  onChange={(e) => setSmilesDraft(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') handleRunFromDraft();
-                  }}
-                  placeholder="SMILES 입력 후 Enter..."
-                />
-              </div>
-
-              <button
-                type="button"
-                className="adme-btn primary"
-                onClick={handleRunFromDraft}
-              >
-                <Play size={15} />
-                ADME 분석 실행
-              </button>
-            </div>
-            <div style={{ fontSize: 12, color: '#64748b' }}>
-              💡 상단에서 <strong>🔄 자동 판별 / 💊 저분자 기준(Ro5) / 🧬 중분자 기준(bRo5)</strong>을 직접 선택할 수 있습니다. 자동 판별 모드에서는 중분자 예시를 본 뒤 저분자를 새로 그리면 즉시 <strong>저분자 기준(Ro5)</strong>으로 자동 전환됩니다.
-            </div>
-          </div>
-
-          <MolPlyEmbed
-            ref={molplyRef}
-            baseUrl={molplyUrl}
-            onBaseUrlChange={handleMolplyUrlChange}
-            initialSmiles={EXAMPLE_MOLECULES[0].smiles}
-            initialName={EXAMPLE_MOLECULES[0].name}
-            onLiveChange={handleMolplyLiveChange}
-            onExport={handleMolplyExport}
-          />
-        </div>
-
-        {/* =============================================================== */}
-        {/* TAB 2: ADME(+TOX) PREDICTION & DIAGNOSIS                        */}
-        {/* =============================================================== */}
-        {activeTab === 'adme' && report && (
-          <div>
-            {renderModalityStandardBar()}
-
-            <div className="kpi-grid">
-              <div className="kpi-card">
-                <div className="kpi-label">종합 ADME MPO ({TPP_SHORT_LABELS[tpp]})</div>
-                <div className="kpi-val" style={{ color: report.mpoScore >= 75 ? '#059669' : report.mpoScore >= 58 ? '#d97706' : '#dc2626' }}>
-                  {report.mpoScore.toFixed(1)}점
-                </div>
-                <div className="kpi-sub">0–100 모달리티 맞춤 지표</div>
-              </div>
-              <div className="kpi-card">
-                <div className="kpi-label">{report.physchem.modalityRuleName}</div>
-                <div
-                  className="kpi-val"
-                  style={{ color: report.physchem.modalityRulePass ? '#059669' : '#dc2626' }}
+                  <FileCode2 size={14} /> {isEn ? 'ADME Report JSON (.json)' : 'ADME 리포트 JSON 저장'}
+                </button>
+                <div className="mp-dropdown-sep" />
+                <a className="mp-dropdown-item" href={PPTX_DOWNLOAD_URL} download onClick={() => setOpenMenu(null)}>
+                  <Download size={14} /> {isEn ? 'Presentation Slides (.pptx)' : '소개 발표 자료 (.pptx)'}
+                </a>
+                <a
+                  className="mp-dropdown-item"
+                  href="https://github.com/sbtimlee-git/molply-adme"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  onClick={() => setOpenMenu(null)}
                 >
-                  {report.physchem.modalityRulePass
-                    ? 'Pass'
-                    : `${report.physchem.modalityRuleViolations} 위반`}
-                </div>
-                <div className="kpi-sub">
-                  MW {report.physchem.mw.toFixed(1)} ·{' '}
-                  {bro5Mode
-                    ? `AbbVie MPS ${report.physchem.abbvieMps}`
-                    : `Veber ${report.physchem.veberPass ? 'Pass' : 'Fail'}`}
-                </div>
-              </div>
-              <div className="kpi-card">
-                <div className="kpi-label">cLogP / LogD7.4</div>
-                <div className="kpi-val">{report.physchem.clogp.toFixed(2)}</div>
-                <div className="kpi-sub">LogD7.4 추정 {report.physchem.logd74.toFixed(2)}</div>
-              </div>
-              <div className="kpi-card">
-                <div className="kpi-label">수용해도 (LogS)</div>
-                <div className="kpi-val">{report.endpoints.solubility_logs.value.toFixed(2)}</div>
-                <div className="kpi-sub">OSIRIS {report.physchem.osirisLogS} · ESOL {report.physchem.esolLogS}</div>
-              </div>
-              <div className="kpi-card">
-                <div className="kpi-label">
-                  {tpp === 'protac'
-                    ? 'PROTAC MPO / RotB'
-                    : tpp === 'cyclic_peptide'
-                    ? 'Cyclic Peptide 지수'
-                    : bro5Mode
-                    ? 'AbbVie MPS / RotB'
-                    : 'QED / SA Score'}
-                </div>
-                <div className="kpi-val">
-                  {tpp === 'protac'
-                    ? `${report.physchem.protacMpoScore.toFixed(1)} / 6`
-                    : tpp === 'cyclic_peptide'
-                    ? `${report.physchem.cyclicPeptideScore.toFixed(1)} / 6`
-                    : bro5Mode
-                    ? report.physchem.abbvieMps.toFixed(1)
-                    : report.physchem.qed.toFixed(2)}
-                </div>
-                <div className="kpi-sub">
-                  {bro5Mode
-                    ? `RotB ${report.physchem.rotatableBonds} · SA ${report.physchem.saScore.toFixed(1)}`
-                    : `합성 난이도 SA ${report.physchem.saScore.toFixed(2)}`}
-                </div>
-              </div>
-              <div className="kpi-card">
-                <div className="kpi-label">
-                  {bro5Mode ? 'TPSA / HBD (노출 NH)' : `pH ${report.physchem.ph} 순전하`}
-                </div>
-                <div className="kpi-val">
-                  {bro5Mode
-                    ? `${report.physchem.tpsa.toFixed(0)} Å²`
-                    : report.physchem.netChargePh74 > 0
-                    ? `+${report.physchem.netChargePh74}`
-                    : report.physchem.netChargePh74}
-                </div>
-                <div className="kpi-sub">
-                  {bro5Mode
-                    ? `HBD ${report.physchem.hbd} · 노출 NH ${report.physchem.exposedAmideNH}개`
-                    : `CNS MPO ${report.physchem.cnsMpoScore.toFixed(1)} / 6.0`}
-                </div>
-              </div>
-            </div>
-
-            {/* Dedicated Medium-Sized Drug (bRo5 / PROTAC / Cyclic Peptide / Macrocycle) Evaluation Card — shown ONLY when Medium-Sized standard is active */}
-            {bro5Mode && (
-              <div className="bro5-panel">
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
-                  <h3 style={{ margin: 0, fontSize: 15, display: 'flex', alignItems: 'center', gap: 6 }}>
-                    <Layers size={16} color="#4f46e5" />
-                    중분자 (bRo5) 모달리티 평가 — {report.physchem.modalityRuleName}
-                  </h3>
-                  <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                    {(['protac', 'cyclic_peptide', 'macrocycle'] as TargetProfilePreset[]).map((preset) => (
-                      <button
-                        key={preset}
-                        type="button"
-                        className={`cat-chip ${tpp === preset ? 'selected' : ''}`}
-                        style={{ padding: '4px 10px', fontSize: 11.5 }}
-                        onClick={() => handleSelectExplicitTpp(preset)}
-                      >
-                        {TPP_SHORT_LABELS[preset]}
-                      </button>
-                    ))}
-                    <button
-                      type="button"
-                      className="cat-chip"
-                      style={{ padding: '4px 10px', fontSize: 11.5 }}
-                      onClick={() => handleSwitchModalityMode('small')}
-                    >
-                      💊 저분자 Ro5로 전환
-                    </button>
-                  </div>
-                </div>
-
-                <div className="bro5-metrics-grid">
-                  <div className="bro5-metric-box">
-                    <div className="bro5-metric-label">최대 고리 / 매크로사이클</div>
-                    <div className="bro5-metric-val">
-                      {report.physchem.largestRingSize}원 {report.physchem.isMacrocycle ? '⭕' : ''}
-                    </div>
-                    <div className="kpi-sub">
-                      {report.physchem.isMacrocycle ? '매크로사이클 (≥12원)' : '비매크로사이클'}
-                    </div>
-                  </div>
-                  <div className="bro5-metric-box">
-                    <div className="bro5-metric-label">AbbVie MPS (bRo5 경구)</div>
-                    <div
-                      className="bro5-metric-val"
-                      style={{ color: report.physchem.abbvieMps <= 14 ? '#059669' : report.physchem.abbvieMps <= 18 ? '#d97706' : '#dc2626' }}
-                    >
-                      {report.physchem.abbvieMps.toFixed(1)}
-                    </div>
-                    <div className="kpi-sub">권장 ≤ 14 (|LogD-3|+Ar+RotB)</div>
-                  </div>
-                  <div className="bro5-metric-box">
-                    <div className="bro5-metric-label">회전 결합 / HBD</div>
-                    <div className="bro5-metric-val">
-                      RotB {report.physchem.rotatableBonds} · HBD {report.physchem.hbd}
-                    </div>
-                    <div className="kpi-sub">TPSA {report.physchem.tpsa.toFixed(1)} Å² · HBA {report.physchem.hba}</div>
-                  </div>
-                  <div className="bro5-metric-box">
-                    <div className="bro5-metric-label">아마이드 N-Me / 노출 NH</div>
-                    <div className="bro5-metric-val">
-                      {report.physchem.nMethylAmideCount}/{report.physchem.amideBondCount} N-Me
-                    </div>
-                    <div className="kpi-sub">노출 아마이드 NH: {report.physchem.exposedAmideNH}개</div>
-                  </div>
-                  <div className="bro5-metric-box">
-                    <div className="bro5-metric-label">PROTAC / Peptide 지수</div>
-                    <div className="bro5-metric-val">
-                      {report.physchem.protacMpoScore.toFixed(1)} / {report.physchem.cyclicPeptideScore.toFixed(1)}
-                    </div>
-                    <div className="kpi-sub">6.0 만점 (PROTAC / Cyclic)</div>
-                  </div>
-                </div>
-
-                <div className="bro5-rule-pills">
-                  {Object.entries(report.physchem.modalityRuleDetails).map(([ruleLabel, ok]) => (
-                    <span key={ruleLabel} className={`pill ${ok ? 'pill-green' : 'pill-red'}`}>
-                      {ok ? '✓' : '✕'} {ruleLabel}
-                    </span>
-                  ))}
-                </div>
-                <div style={{ fontSize: 12, color: '#334155' }}>
-                  <strong>카멜레온성 / 구조적 유연성 해석:</strong> {report.physchem.chameleonicityNote}
-                </div>
+                  <ExternalLink size={14} /> GitHub Repository ↗
+                </a>
               </div>
             )}
+          </div>
+        </div>
+      </header>
 
-            <div className="two-col">
-              <div className="adme-card">
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
-                  <h3 style={{ margin: 0, fontSize: 15 }}>🔬 2D 취약 부위 하이라이트</h3>
-                  <span className="mono" style={{ fontSize: 11.5, color: '#64748b' }}>
-                    {report.physchem.formula} · MW {report.physchem.mw.toFixed(1)}
-                  </span>
-                </div>
-                <div
-                  style={{ display: 'flex', justifyContent: 'center', background: '#fff', border: '1px solid #f1f5f9', borderRadius: 8, padding: 8 }}
-                  dangerouslySetInnerHTML={{ __html: renderLiabilitySvg(report, 420, 240) }}
-                />
-                <div style={{ fontSize: 11.5, color: '#64748b', marginTop: 8 }}>
-                  범례: 🟥 PAINS/Brenk 독성기 · 🟪 hERG 염기성 아민 중심 · 🟧 CYP 대사 취약 부위(Soft Spot)
-                </div>
-
-                {/* OSIRIS Fragment Toxicity Strip */}
-                <div style={{ marginTop: 12, paddingTop: 10, borderTop: '1px solid #f1f5f9' }}>
-                  <div style={{ fontSize: 12, fontWeight: 700, marginBottom: 6 }}>
-                    OSIRIS 프래그먼트 독성 (OpenChemLib 내장 · Drug-Likeness: {report.physchem.druglikeness.toFixed(2)})
-                  </div>
-                  <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                    {(
-                      [
-                        ['Mutagenic', report.physchem.osirisTox.mutagenic],
-                        ['Tumorigenic', report.physchem.osirisTox.tumorigenic],
-                        ['Irritant', report.physchem.osirisTox.irritant],
-                        ['Reproductive', report.physchem.osirisTox.reproductive],
-                      ] as const
-                    ).map(([lbl, lvl]) => (
-                      <span
-                        key={lbl}
-                        className={`pill ${lvl === 'high' ? 'pill-red' : lvl === 'low' ? 'pill-amber' : 'pill-green'}`}
-                      >
-                        {lbl}: {lvl === 'none' ? '양호' : lvl === 'low' ? '주의' : '위험'}
-                      </span>
-                    ))}
-                  </div>
-                </div>
-              </div>
-
-              <div className="adme-card">
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
-                  <h3 style={{ margin: 0, fontSize: 15 }}>📊 6축 ADME 프로파일 레이더</h3>
-                  <button
-                    type="button"
-                    className="adme-btn primary"
-                    style={{ padding: '6px 12px', fontSize: 12 }}
-                    onClick={() => setActiveTab('opt')}
-                  >
-                    <Crosshair size={14} /> 위치 지정 변형 탐색 →
-                  </button>
-                </div>
-                <RadarChart parent={report} />
-              </div>
+      {/* =================================================================== */}
+      {/* WORKSPACE LAYOUT — Fixed 270px Left Sidebar + Fluid Main Content    */}
+      {/* =================================================================== */}
+      <div className="mp-layout">
+        {/* LEFT SIDEBAR */}
+        <aside className="mp-sidebar">
+          {/* 1. COMPOUNDS / MOLECULES FOLDERS */}
+          <section className="mp-sec">
+            <div className="mp-sec-head">
+              <span className="mp-sec-title">
+                {isEn ? `COMPOUNDS (${EXAMPLE_MOLECULES.length + history.length})` : `분자 목록 (${EXAMPLE_MOLECULES.length + history.length})`}
+              </span>
             </div>
 
-            {/* Automated Bottleneck Diagnosis */}
-            <div className="adme-card" style={{ marginBottom: 16 }}>
-              <h3 style={{ margin: '0 0 10px', fontSize: 15, display: 'flex', alignItems: 'center', gap: 6 }}>
-                <AlertTriangle size={17} color="#d97706" />
-                자동 병목 진단 ({report.issues.length}건 · {TPP_SHORT_LABELS[tpp]} 기준)
-              </h3>
-              {report.issues.length === 0 ? (
-                <div style={{ color: '#059669', fontWeight: 700, fontSize: 13 }}>
-                  ✅ 선택한 목표 프로파일({TPP_SHORT_LABELS[tpp]}) 기준에서 주요 ADME/독성 병목이 탐지되지 않았습니다!
-                </div>
-              ) : (
-                report.issues.map((iss, idx) => (
-                  <div key={`${iss.bottleneckKey}_${idx}`} className={`issue-card ${iss.severity}`}>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8, marginBottom: 4 }}>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                        <strong>
-                          {iss.severity === 'fail' ? '🔴' : '🟠'} {iss.title}
-                        </strong>
-                        <span className="pill pill-slate">{BOTTLENECK_LABELS[iss.bottleneckKey]}</span>
-                      </div>
-                      {iss.atomIndices.length > 0 && (
+            {/* History / Custom Folder */}
+            <div className={`run-folder ${historyOpen ? 'open' : ''}`}>
+              <button
+                type="button"
+                className="run-folder-head"
+                onClick={() => setHistoryOpen((v) => !v)}
+              >
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                  {historyOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+                  {isEn ? 'History / Custom' : '히스토리 · 내 분자'}
+                </span>
+                <span className="run-folder-count mono">{history.length}</span>
+              </button>
+              {historyOpen && (
+                <div className="run-folder-list">
+                  {history.length === 0 ? (
+                    <div className="sidebar-hint" style={{ padding: '6px 4px', textAlign: 'center' }}>
+                      {isEn ? 'No analyzed compounds yet.' : '분석한 분자 기록이 여기 쌓입니다.'}
+                    </div>
+                  ) : (
+                    [...history].reverse().map((h) => {
+                      const isActive = h.smiles === currentSmiles && selectedExampleName === '';
+                      return (
                         <button
+                          key={`${h.round}_${h.smiles}`}
                           type="button"
-                          className="adme-btn primary"
-                          style={{ padding: '4px 10px', fontSize: 11.5 }}
-                          onClick={() => handleJumpToRegionOpt(iss.atomIndices)}
+                          className={`sample-item ${isActive ? 'active' : ''}`}
+                          onClick={() => applyMolecule(h.smiles, h.name, true)}
                         >
-                          <Crosshair size={12} /> 이 부위 선택 후 변형 →
+                          <div className="sample-item-top">
+                            <span className="sample-item-name">
+                              R{h.round} · {h.name}
+                            </span>
+                          </div>
+                          <div className="sample-item-meta">
+                            <span className={`sample-tag ${h.isBro5 ? 'sample-tag-violet' : 'sample-tag-blue'}`}>
+                              {h.isBro5 ? 'bRo5' : 'Ro5'}
+                            </span>
+                            <span className={`sample-tag ${h.mpo >= 75 ? 'sample-tag-green' : h.mpo >= 58 ? 'sample-tag-amber' : 'sample-tag-rose'}`}>
+                              MPO {h.mpo.toFixed(1)}
+                            </span>
+                          </div>
                         </button>
-                      )}
-                    </div>
-                    <div style={{ fontSize: 12.5, color: '#334155' }}>{iss.detail}</div>
-                    <div style={{ fontSize: 12, color: '#0f766e', fontWeight: 600, marginTop: 4 }}>
-                      💡 추천 전략: {iss.recommendation}
-                    </div>
-                  </div>
-                ))
+                      );
+                    })
+                  )}
+                </div>
               )}
             </div>
 
-            {/* Full Endpoint Table */}
-            <div className="adme-card">
-              <h3 style={{ margin: '0 0 10px', fontSize: 15 }}>
-                📋 전체 ADME(+Tox) 예측 상세표 ({bro5Mode ? 'bRo5 보정 ' : ''}OpenChemLib OSIRIS + QSAR 엔진)
-              </h3>
-              <div style={{ overflowX: 'auto' }}>
-                <table className="adme-table">
-                  <thead>
-                    <tr>
-                      <th>분류</th>
-                      <th>지표</th>
-                      <th>예측값</th>
-                      <th>단위</th>
-                      <th>권장 기준 ({TPP_SHORT_LABELS[tpp]})</th>
-                      <th>판정</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {Object.values(report.endpoints).map((ep) => (
-                      <tr key={ep.key}>
-                        <td>{ep.category}</td>
-                        <td style={{ fontWeight: 600 }}>{ep.label}</td>
-                        <td className="mono" style={{ fontWeight: 700 }}>{ep.value}</td>
-                        <td style={{ color: '#64748b' }}>{ep.unit}</td>
-                        <td style={{ color: '#64748b' }}>{ep.idealRange}</td>
-                        <td>
-                          <span className={`pill ${ep.status === 'pass' ? 'pill-green' : ep.status === 'warn' ? 'pill-amber' : 'pill-red'}`}>
-                            {ep.status === 'pass' ? '양호' : ep.status === 'warn' ? '주의' : '위험'}
-                          </span>
-                        </td>
-                      </tr>
+            {/* Examples Folder */}
+            <div className={`run-folder ${examplesOpen ? 'open' : ''}`}>
+              <button
+                type="button"
+                className="run-folder-head"
+                onClick={() => setExamplesOpen((v) => !v)}
+              >
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                  {examplesOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+                  {isEn ? 'Examples' : '예시 분자'}
+                </span>
+                <span className="run-folder-count mono">{EXAMPLE_MOLECULES.length}</span>
+              </button>
+              {examplesOpen && (
+                <>
+                  <div className="run-folder-filter">
+                    {(
+                      [
+                        ['all', isEn ? 'All' : '전체'],
+                        ['small', isEn ? 'Small' : '저분자'],
+                        ['bro5', isEn ? 'bRo5' : '중분자'],
+                      ] as const
+                    ).map(([k, lbl]) => (
+                      <button
+                        key={k}
+                        type="button"
+                        className={`run-filter-pill ${exampleFilter === k ? 'active' : ''}`}
+                        onClick={() => setExampleFilter(k)}
+                      >
+                        {lbl}
+                      </button>
                     ))}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-          </div>
-        )}
-
-        {/* =============================================================== */}
-        {/* TAB 3: SITE/REGION-TARGETED STRUCTURAL MODIFICATIONS            */}
-        {/* =============================================================== */}
-        {activeTab === 'opt' && report && optResult && displayedOptResult && (
-          <div>
-            {/* Interactive 2D Site / Region Selector */}
-            <MoleculeRegionSelector
-              report={report}
-              selectedAtoms={selectedAtomIndices}
-              selectionMode={selectionMode}
-              topology={optResult.regionTopology}
-              onChangeSelectedAtoms={handleSelectRegion}
-              onChangeMode={(mode) => {
-                setSelectionMode(mode);
-                setStrategyFilter('all');
-                setCompareRank(1);
-              }}
-            />
-
-            {/* Optimization Controls */}
-            <div className="adme-card" style={{ marginBottom: 12 }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8, marginBottom: 10 }}>
-                <h3 style={{ margin: 0, fontSize: 15 }}>
-                  🧬 맞춤형 구조 변형 추천 ({selectionMode === 'modify' && selectedAtomIndices.length > 0 ? '지정 위치·영역 집중 변형' : '전체 분자 SMARTS + ChEMBL MMP + bRo5'})
-                </h3>
-                <div style={{ display: 'flex', gap: 8 }}>
-                  <button
-                    type="button"
-                    className="adme-btn"
-                    onClick={() =>
-                      downloadTextFile(exportCandidatesToCsv(displayedOptResult), 'molply_adme_candidates.csv', 'text/csv;charset=utf-8')
-                    }
-                  >
-                    <Download size={14} /> CSV
-                  </button>
-                  <button
-                    type="button"
-                    className="adme-btn blue"
-                    onClick={() =>
-                      downloadTextFile(exportCandidatesToSdf(displayedOptResult), 'molply_adme_candidates.sdf', 'chemical/x-mdl-sdfile')
-                    }
-                    title="DockStudio 배치 도킹 탭에 바로 업로드 가능한 다중 레코드 SDF"
-                  >
-                    <Download size={14} /> SDF (DockStudio 호환)
-                  </button>
-                </div>
-              </div>
-
-              {(selectionMode === 'lock' || selectedAtomIndices.length === 0) && (
-                <div style={{ marginBottom: 10 }}>
-                  <div style={{ fontSize: 12, fontWeight: 700, color: '#334155', marginBottom: 6 }}>
-                    집중 개선 병목 선택 (자동 진단 병목 기본 선택)
                   </div>
-                  <div className="cat-chip-row">
-                    {(Object.keys(BOTTLENECK_LABELS) as BottleneckKey[]).map((k) => {
-                      const active = effectiveCats.includes(k);
+                  <div className="run-folder-list">
+                    {filteredExamples.map((ex) => {
+                      const isActive = selectedExampleName === ex.name;
                       return (
                         <button
-                          key={k}
+                          key={ex.name}
                           type="button"
-                          className={`cat-chip ${active ? 'selected' : ''}`}
-                          onClick={() => handleToggleCat(k)}
+                          className={`sample-item ${isActive ? 'active' : ''}`}
+                          onClick={() => handleSelectExample(ex)}
                         >
-                          {BOTTLENECK_LABELS[k]}
+                          <div className="sample-item-top">
+                            <span className="sample-item-name">{isEn ? ex.titleEn : ex.titleKo}</span>
+                          </div>
+                          <div className="sample-item-meta">
+                            <span className={`sample-tag ${ex.group === 'bro5' ? 'sample-tag-violet' : 'sample-tag-blue'}`}>
+                              {isEn ? ex.tag1En : ex.tag1Ko}
+                            </span>
+                            <span className="sample-tag sample-tag-teal">{ex.tag2}</span>
+                          </div>
                         </button>
                       );
                     })}
                   </div>
-                </div>
+                </>
               )}
+            </div>
+          </section>
 
-              <div style={{ display: 'grid', gridTemplateColumns: '1.6fr 1fr', gap: 12, alignItems: 'end' }}>
-                <div className="adme-field">
-                  <label>추가 핵심 골격 고정 SMARTS / SMILES (선택 · Scaffold Lock)</label>
-                  <input
-                    className="adme-input mono"
-                    value={lockedSmarts}
-                    onChange={(e) => setLockedSmarts(e.target.value)}
-                    placeholder="예: c1ccc(NC(=O)c2ccccc2)cc1 (아마이드 코어 보호)"
-                  />
-                </div>
-                <label style={{ display: 'inline-flex', alignItems: 'center', gap: 8, fontSize: 12.5, fontWeight: 600, paddingBottom: 8, cursor: 'pointer' }}>
-                  <input type="checkbox" checked={includeMmp} onChange={(e) => setIncludeMmp(e.target.checked)} />
-                  📊 실측 MMP 바이오아이소스터 포함
-                </label>
+          <div className="mp-sec-divider" />
+
+          {/* 2. MODALITY & CRITERIA (mirrors MolPly-LCMS SIGNAL & PROCESSING) */}
+          <section className="mp-sec">
+            <div className="mp-sec-head">
+              <span className="mp-sec-title">
+                {isEn ? 'MODALITY & CRITERIA' : 'ADME 해석 기준'}
+              </span>
+              <span className={`mp-badge ${bro5Mode ? 'mp-badge-violet' : 'mp-badge-blue'}`}>
+                {bro5Mode ? 'bRo5' : 'Ro5'}
+              </span>
+            </div>
+
+            <div className="side-seg" role="group" aria-label={isEn ? 'Modality Standard Mode' : '저분자 중분자 기준 선택'}>
+              <button
+                type="button"
+                className={`side-seg-btn ${modalityMode === 'auto' ? 'active-auto' : ''}`}
+                onClick={() => handleSwitchModalityMode('auto')}
+                title={isEn ? 'Auto-detect Small (Ro5) vs Medium (bRo5)' : '분자량과 고리 크기로 저분자/중분자 기준을 자동 전환'}
+              >
+                {isEn ? 'Auto' : '자동 판별'}
+              </button>
+              <button
+                type="button"
+                className={`side-seg-btn ${modalityMode === 'small' ? 'active-small' : ''}`}
+                onClick={() => handleSwitchModalityMode('small')}
+                title={isEn ? 'Lock Small Molecule (Ro5) standard' : '항상 저분자(Ro5) 기준으로 해석'}
+              >
+                {isEn ? 'Small' : '저분자'}
+              </button>
+              <button
+                type="button"
+                className={`side-seg-btn ${modalityMode === 'medium' ? 'active-medium' : ''}`}
+                onClick={() => handleSwitchModalityMode('medium')}
+                title={isEn ? 'Lock Medium-Sized (bRo5) standard' : '항상 중분자(bRo5) 기준으로 해석'}
+              >
+                {isEn ? 'bRo5' : '중분자'}
+              </button>
+            </div>
+
+            <div>
+              <select
+                className="mp-select"
+                value={tpp}
+                onChange={(e) => handleSelectExplicitTpp(e.target.value as TargetProfilePreset)}
+                aria-label={isEn ? 'Target Profile Preset' : '세부 프로파일 (TPP)'}
+              >
+                <optgroup label={isEn ? 'Small Molecule (Ro5)' : '저분자 기준 (Ro5)'}>
+                  {SMALL_MOLECULE_PRESETS.map((k) => (
+                    <option key={k} value={k}>
+                      {tppLabel(k)}
+                    </option>
+                  ))}
+                </optgroup>
+                <optgroup label={isEn ? 'Medium-Sized Drug (bRo5)' : '중분자 기준 (bRo5)'}>
+                  {MEDIUM_MOLECULE_PRESETS.map((k) => (
+                    <option key={k} value={k}>
+                      {tppLabel(k)}
+                    </option>
+                  ))}
+                </optgroup>
+              </select>
+            </div>
+
+            {/* Physiological pH Slider (matches MolPly-LCMS blue slider + readout) */}
+            <div className="slider-row">
+              <div className="slider-head">
+                <span>{isEn ? 'Physiological pH' : '생리적 pH 이온화'}</span>
+                <span className="slider-val mono">pH {ph.toFixed(1)}</span>
               </div>
-
-              <div style={{ marginTop: 10, fontSize: 12.5, color: '#334155', display: 'flex', gap: 12, flexWrap: 'wrap', alignItems: 'center' }}>
-                <span>
-                  총 <strong>{optResult.totalGenerated}개</strong> 유효 변형 생성 → 현재 필터{' '}
-                  <strong>{displayedCandidates.length}개</strong> 표시 ({optResult.elapsedMs}ms · Parent MPO{' '}
-                  <strong>{optResult.parent.mpoScore.toFixed(1)}</strong> · {TPP_SHORT_LABELS[tpp]})
-                </span>
+              <input
+                type="range"
+                className="mp-range"
+                min={5.0}
+                max={7.8}
+                step={0.1}
+                value={ph}
+                onChange={(e) => setPh(Number(e.target.value))}
+                aria-label="Physiological pH"
+              />
+              <div className="ph-quick-row">
+                {[5.0, 6.5, 7.4].map((v) => (
+                  <button
+                    key={v}
+                    type="button"
+                    className={`ph-chip mono ${Math.abs(ph - v) < 0.05 ? 'active' : ''}`}
+                    onClick={() => setPh(v)}
+                  >
+                    {v.toFixed(1)}
+                  </button>
+                ))}
               </div>
             </div>
 
-            {/* Strategy Diversity Filter & Sort Bar */}
-            {optResult.allCandidates.length > 0 && (
-              <div className="strategy-filter-bar">
-                <div className="cat-chip-row">
-                  {(Object.keys(STRATEGY_GROUP_LABELS) as ModificationStrategyGroup[]).map((grp) => {
-                    const cnt = strategyCounts[grp] ?? 0;
-                    if (grp !== 'all' && cnt === 0) return null;
-                    return (
-                      <button
-                        key={grp}
-                        type="button"
-                        className={`strategy-chip ${strategyFilter === grp ? 'active' : ''}`}
-                        onClick={() => {
-                          setStrategyFilter(grp);
-                          setCompareRank(1);
-                        }}
-                      >
-                        {STRATEGY_GROUP_LABELS[grp]} ({cnt})
-                      </button>
-                    );
-                  })}
-                </div>
+            {/* 2-Column Checkbox Cards (matches MolPly-LCMS .chk-grid) */}
+            <div className="chk-grid">
+              <label className="chk-box" title={isEn ? 'Include ChEMBL Empirical MMP rules' : 'ChEMBL 실측 MMP 바이오아이소스터 포함'}>
+                <input
+                  type="checkbox"
+                  checked={includeMmp}
+                  onChange={(e) => setIncludeMmp(e.target.checked)}
+                />
+                <span>{isEn ? 'ChEMBL MMP' : '실측 MMP'}</span>
+              </label>
+              <label className="chk-box" title={isEn ? 'Highlight liability atoms in 2D selector' : '2D 탐색기에 취약 부위 하이라이트 표시'}>
+                <input
+                  type="checkbox"
+                  checked={showLiabilities}
+                  onChange={(e) => setShowLiabilities(e.target.checked)}
+                />
+                <span>{isEn ? 'Liabilities' : '취약 부위'}</span>
+              </label>
+            </div>
+          </section>
 
-                <select
-                  className="adme-select"
-                  style={{ width: 'auto', padding: '5px 10px', fontSize: 12 }}
-                  value={sortMode}
-                  onChange={(e) => {
-                    setSortMode(e.target.value as CandidateSortMode);
-                    setCompareRank(1);
-                  }}
+          <div className="mp-sec-divider" />
+
+          {/* 3. QUICK SMILES INPUT (mirrors MolPly-LCMS EXTRACT EIC) */}
+          <section className="mp-sec">
+            <span className="mp-sec-title">
+              {isEn ? 'QUICK SMILES INPUT' : 'SMILES 빠른 입력'}
+            </span>
+            <div className="quick-input-row">
+              <input
+                className="mp-input mono"
+                value={quickSmiles}
+                onChange={(e) => setQuickSmiles(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') handleQuickSmilesSubmit();
+                }}
+                placeholder={isEn ? 'e.g. CC(=O)Oc1ccccc1C(=O)O' : '예: CC(=O)Oc1ccccc1C(=O)O'}
+                aria-label={isEn ? 'Quick SMILES input' : 'SMILES 빠른 입력'}
+              />
+              <button
+                type="button"
+                className="quick-go-btn"
+                onClick={handleQuickSmilesSubmit}
+                title={isEn ? 'Load SMILES & Analyze' : 'SMILES 불러오기 및 분석'}
+              >
+                +
+              </button>
+            </div>
+            <div className="sidebar-hint">
+              {isEn
+                ? 'Enter a SMILES or drop a .mol / .sdf file anywhere to evaluate immediately.'
+                : 'SMILES를 입력하거나 .mol/.sdf 파일을 창에 드래그하면 즉시 분석됩니다.'}
+            </div>
+          </section>
+
+          {/* 4. PINNED LOCAL PRIVACY BOX (exact MolPly-LCMS .privacy-box) */}
+          <div className="privacy-box">
+            <Lock size={13} style={{ flexShrink: 0, marginTop: 2 }} />
+            <span>
+              {isEn
+                ? '100% Local in Browser — Your molecular structures and ADME data never leave your computer.'
+                : '100% 브라우저 로컬 처리 — 입력한 분자 구조와 ADME 데이터는 어떤 서버로도 전송되지 않습니다.'}
+            </span>
+          </div>
+        </aside>
+
+        {/* ================================================================= */}
+        {/* MAIN WORKSPACE                                                    */}
+        {/* ================================================================= */}
+        <main className="mp-main">
+          {/* TOP ACTIVE COMPOUND BANNER (exact MolPly-LCMS .banner style) */}
+          <div className="mp-banner">
+            <div className="mp-banner-info">
+              <div className="mp-banner-row1">
+                <span className="mp-banner-title">{currentName || 'Custom Molecule'}</span>
+                {report && (
+                  <>
+                    <span className="mp-banner-sep">|</span>
+                    <span className="mp-banner-sub mono">
+                      {report.physchem.formula} · MW {report.physchem.mw.toFixed(1)}
+                    </span>
+                    <span className={`mp-badge ${bro5Mode ? 'mp-badge-violet' : 'mp-badge-blue'}`}>
+                      {bro5Mode ? (isEn ? 'bRo5' : '중분자') : isEn ? 'Small' : '저분자'} · {TPP_SHORT_LABELS[tpp]}
+                      {modalityMode === 'auto' ? (isEn ? ' (Auto)' : ' (자동)') : isEn ? ' (Locked)' : ' (고정)'}
+                    </span>
+                    <span
+                      className={`mp-badge mono ${
+                        report.mpoScore >= 75
+                          ? 'mp-badge-green'
+                          : report.mpoScore >= 58
+                          ? 'mp-badge-amber'
+                          : 'mp-badge-rose'
+                      }`}
+                    >
+                      MPO {report.mpoScore.toFixed(1)}
+                    </span>
+                  </>
+                )}
+              </div>
+              {report && (
+                <div className="mp-banner-row2">
+                  <span className="mp-banner-smiles mono" title={report.smiles}>
+                    {report.smiles}
+                  </span>
+                  <button
+                    type="button"
+                    className="mp-btn mp-btn-sm"
+                    style={{ padding: '2px 6px' }}
+                    onClick={() => handleCopy(report.smiles, isEn ? 'Copied SMILES' : 'SMILES 복사됨')}
+                    title={isEn ? 'Copy SMILES' : 'SMILES 복사'}
+                  >
+                    {copiedSmi === report.smiles ? <Check size={11} color="#059669" /> : <Copy size={11} />}
+                  </button>
+                  <span>
+                    pH {report.physchem.ph.toFixed(1)} · {report.physchem.modalityRuleName}:{' '}
+                    <strong style={{ color: report.physchem.modalityRulePass ? '#059669' : '#e11d48' }}>
+                      {report.physchem.modalityRulePass
+                        ? 'Pass'
+                        : isEn
+                        ? `${report.physchem.modalityRuleViolations} viol.`
+                        : `${report.physchem.modalityRuleViolations} 위반`}
+                    </strong>
+                    {bro5Mode
+                      ? ` · AbbVie MPS ${report.physchem.abbvieMps.toFixed(1)}`
+                      : ` · Veber ${report.physchem.veberPass ? 'Pass' : 'Fail'}`}
+                  </span>
+                </div>
+              )}
+            </div>
+
+            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+              {activeTab === 'input' ? (
+                <button type="button" className="mp-btn primary" onClick={handleRunFromDraft}>
+                  <Play size={12} /> {isEn ? 'ADME Analysis' : 'ADME 분석 보기'}
+                </button>
+              ) : activeTab === 'adme' ? (
+                <button type="button" className="mp-btn primary" onClick={() => setActiveTab('opt')}>
+                  <Crosshair size={13} /> {isEn ? 'Explore Modifications' : '위치 지정 변형 →'}
+                </button>
+              ) : (
+                <button type="button" className="mp-btn" onClick={() => setActiveTab('input')}>
+                  {isEn ? 'Edit in MolPly' : 'MolPly에서 편집'}
+                </button>
+              )}
+            </div>
+          </div>
+
+          {/* Mismatch Notice Banner when manual Small/Medium mode disagrees with detected molecular size */}
+          {report && modalityMode === 'medium' && !autoIsBro5 && (
+            <div className="mp-notice">
+              <div>
+                <strong>
+                  {isEn
+                    ? `Small-molecule structure detected (MW ${report.physchem.mw.toFixed(1)} Da):`
+                    : `저분자 구조 감지 (MW ${report.physchem.mw.toFixed(1)} Da):`}
+                </strong>{' '}
+                {isEn
+                  ? `Currently locked to Medium-Sized (${TPP_SHORT_LABELS[tpp]}). Switch to Small Molecule (Ro5)?`
+                  : `현재 수동으로 중분자 기준(${TPP_SHORT_LABELS[tpp]})이 선택되어 있습니다. 저분자 기준으로 전환할까요?`}
+              </div>
+              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                <button
+                  type="button"
+                  className="mp-btn mp-btn-sm primary"
+                  onClick={() => handleSwitchModalityMode('small')}
                 >
-                  <option value="diverse">정렬: 다양성 균형 추천 (전략별 골고루)</option>
-                  <option value="mpo">정렬: 종합 ADME MPO 높은 순</option>
-                  <option value="solubility">정렬: 수용해도(LogS) 개선 순</option>
-                  <option value="permeability">정렬: 투과도 (HBD↓ · Caco-2↑) 순</option>
-                  <option value="rigid">정렬: 링커 강직화 (MPS↓ · RotB↓) 순</option>
-                </select>
+                  {isEn ? 'Switch to Small (Ro5)' : '저분자 기준 (Ro5)으로 전환'}
+                </button>
+                <button
+                  type="button"
+                  className="mp-btn mp-btn-sm"
+                  onClick={() => handleSwitchModalityMode('auto')}
+                >
+                  {isEn ? 'Enable Auto' : '자동 판별 켜기'}
+                </button>
               </div>
-            )}
+            </div>
+          )}
 
-            {displayedCandidates.length === 0 ? (
-              <div className="adme-card" style={{ textAlign: 'center', padding: 30, color: '#64748b' }}>
-                현재 선택한 영역/제약 조건에서 생성된 변형 후보가 없습니다. 다른 원자·영역을 선택하거나 잠금/필터 조건을 완화해 보세요.
+          {report && modalityMode === 'small' && autoIsBro5 && (
+            <div className="mp-notice">
+              <div>
+                <strong>
+                  {isEn
+                    ? `Medium-sized bRo5 structure detected (MW ${report.physchem.mw.toFixed(1)} Da):`
+                    : `중분자(bRo5) 구조 감지 (MW ${report.physchem.mw.toFixed(1)} Da):`}
+                </strong>{' '}
+                {isEn
+                  ? `Currently locked to Small Molecule (${TPP_SHORT_LABELS[tpp]}). Switch to ${TPP_SHORT_LABELS[autoDetectedTpp]}?`
+                  : `현재 수동으로 저분자 기준(${TPP_SHORT_LABELS[tpp]})이 선택되어 있습니다. 중분자 기준으로 전환할까요?`}
               </div>
-            ) : (
-              <>
-                <div className="two-col">
-                  <div className="adme-card">
-                    <h4 style={{ margin: '0 0 6px', fontSize: 14 }}>
-                      📈 Pareto 분포: ADME MPO vs 합성 난이도 (점 클릭 시 우측 레이더 비교)
-                    </h4>
-                    <ParetoChart
-                      opt={displayedOptResult}
-                      selectedRank={comparedCand?.rank}
-                      onSelectCandidate={(c) => setCompareRank(c.rank)}
-                    />
-                  </div>
-                  <div className="adme-card">
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
-                      <h4 style={{ margin: 0, fontSize: 14 }}>📊 Parent vs 추천 후보 비교</h4>
-                      <select
-                        className="adme-select"
-                        style={{ width: 'auto', maxWidth: 260, padding: '4px 8px', fontSize: 12 }}
-                        value={comparedCand?.rank ?? 1}
-                        onChange={(e) => setCompareRank(Number(e.target.value))}
-                      >
-                        {displayedCandidates.map((c) => (
-                          <option key={c.rank} value={c.rank}>
-                            #{c.rank} {c.ruleName} ({c.deltaMpo >= 0 ? '+' : ''}
-                            {c.deltaMpo.toFixed(1)})
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                    <RadarChart parent={optResult.parent} compare={comparedCand?.report} />
-                  </div>
+              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                <button
+                  type="button"
+                  className="mp-btn mp-btn-sm primary"
+                  onClick={() => handleSwitchModalityMode('medium')}
+                >
+                  {isEn ? `Switch to ${TPP_SHORT_LABELS[autoDetectedTpp]}` : `${TPP_SHORT_LABELS[autoDetectedTpp]} 기준으로 전환`}
+                </button>
+                <button
+                  type="button"
+                  className="mp-btn mp-btn-sm"
+                  onClick={() => handleSwitchModalityMode('auto')}
+                >
+                  {isEn ? 'Enable Auto' : '자동 판별 켜기'}
+                </button>
+              </div>
+            </div>
+          )}
+
+          {errorMsg && (
+            <div className="issue-row fail" style={{ background: '#fff1f2' }}>
+              <strong style={{ color: '#be123c' }}>{isEn ? 'Error:' : '오류:'}</strong> {errorMsg}
+            </div>
+          )}
+
+          {/* =============================================================== */}
+          {/* TAB 1: LIVE MOLPLY IFRAME SKETCHER (kept full-size offscreen)   */}
+          {/* =============================================================== */}
+          <div
+            className={activeTab === 'input' ? '' : 'tab-keepalive-hidden'}
+            style={{ display: 'flex', flexDirection: 'column', gap: 14 }}
+          >
+            <MolPlyEmbed
+              ref={molplyRef}
+              baseUrl={molplyUrl}
+              onBaseUrlChange={handleMolplyUrlChange}
+              initialSmiles={EXAMPLE_MOLECULES[0].smiles}
+              initialName={EXAMPLE_MOLECULES[0].name}
+              smilesDraft={smilesDraft}
+              onSmilesDraftChange={setSmilesDraft}
+              onRunAnalysis={handleRunFromDraft}
+              onLiveChange={handleMolplyLiveChange}
+              onExport={handleMolplyExport}
+              onRecenterClick={() => showToast(isEn ? 'Centered molecule on canvas' : '분자를 캔버스 정중앙으로 정렬했습니다.')}
+              lang={lang}
+            />
+
+            {/* Collapsible Live ADME Snapshot right under the Sketcher */}
+            {report && (
+              <div className="mp-card">
+                <div
+                  className={`mp-card-head collapsible ${livePreviewOpen ? '' : 'collapsed'}`}
+                  onClick={() => setLivePreviewOpen((v) => !v)}
+                >
+                  <span className="mp-card-title">
+                    {livePreviewOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+                    {isEn ? 'Live ADME Snapshot' : '실시간 ADME 요약'}
+                    <span className="mp-badge mp-badge-blue mono">MPO {report.mpoScore.toFixed(1)}</span>
+                    <span className={`mp-badge ${report.issues.length === 0 ? 'mp-badge-green' : 'mp-badge-amber'}`}>
+                      {isEn ? `${report.issues.length} bottleneck(s)` : `병목 ${report.issues.length}건`}
+                    </span>
+                  </span>
+                  <span className="mp-collapse-hint">
+                    {livePreviewOpen ? (isEn ? 'Click to collapse' : '클릭하여 접기') : isEn ? 'Click to expand' : '클릭하여 펼치기'}
+                  </span>
                 </div>
-
-                <h3 style={{ margin: '8px 0 10px', fontSize: 15 }}>
-                  🏆 추천 구조 변형 예시 ({displayedCandidates.length}건 · 초록색 하이라이트 = MCS Diff 신규 변경/도입 부위)
-                </h3>
-
-                {displayedCandidates.map((cand) => (
-                  <div key={`${cand.rank}_${cand.ruleId}_${cand.smiles}`} className="cand-card">
-                    <div
-                      className="cand-svg-box"
-                      dangerouslySetInnerHTML={{ __html: renderDiffSvg(optResult.parent.smiles, cand.smiles, 280, 170) }}
-                    />
-
-                    <div>
-                      <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6, marginBottom: 4 }}>
-                        <strong style={{ fontSize: 14 }}>
-                          #{cand.rank} {cand.ruleName}
-                        </strong>
-                        <span className="pill pill-slate">{STRATEGY_GROUP_LABELS[cand.strategyGroup]}</span>
-                        <span className="pill pill-blue">{cand.strategyTag}</span>
-                        {cand.mmpEvidence && (
-                          <span className="pill pill-purple">
-                            📊 MMP N={cand.mmpEvidence.pairCount.toLocaleString()} · 중앙 ΔLogP{' '}
-                            {cand.mmpEvidence.medianDeltaLogP >= 0 ? '+' : ''}
-                            {cand.mmpEvidence.medianDeltaLogP.toFixed(2)} / ΔLogS{' '}
-                            {cand.mmpEvidence.medianDeltaLogS >= 0 ? '+' : ''}
-                            {cand.mmpEvidence.medianDeltaLogS.toFixed(2)}
-                          </span>
-                        )}
-                        <strong style={{ color: cand.deltaMpo >= 0 ? '#059669' : '#dc2626', fontSize: 13.5 }}>
-                          MPO {cand.report.mpoScore.toFixed(1)} ({cand.deltaMpo >= 0 ? '+' : ''}
-                          {cand.deltaMpo.toFixed(1)})
-                        </strong>
-                      </div>
-
-                      <div style={{ fontSize: 12, color: '#475569', marginBottom: 6 }}>{cand.rationale}</div>
-
-                      {(cand.improvedTags.length > 0 || cand.tradeoffTags.length > 0) && (
-                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5, marginBottom: 6 }}>
-                          {cand.improvedTags.map((t) => (
-                            <span key={t} className="pill pill-green">✓ {t}</span>
-                          ))}
-                          {cand.tradeoffTags.map((t) => (
-                            <span key={t} className="pill pill-amber">⚠ {t}</span>
-                          ))}
+                {livePreviewOpen && (
+                  <div className="mp-card-body">
+                    <div className="kpi-strip">
+                      <div className="kpi-box">
+                        <div className="kpi-box-label">ADME MPO</div>
+                        <div className="kpi-box-val mono" style={{ color: mpoColor(report.mpoScore) }}>
+                          {report.mpoScore.toFixed(1)}
                         </div>
-                      )}
-
-                      <div className="mono" style={{ fontSize: 11.5, color: '#334155', marginBottom: 6 }}>
-                        MW {cand.report.physchem.mw.toFixed(1)} · cLogP {cand.report.physchem.clogp.toFixed(2)} ({cand.deltaMetrics.cLogP >= 0 ? '+' : ''}{cand.deltaMetrics.cLogP.toFixed(2)}) ·{' '}
-                        LogS {cand.report.endpoints.solubility_logs.value.toFixed(2)} ({cand.deltaMetrics.LogS >= 0 ? '+' : ''}{cand.deltaMetrics.LogS.toFixed(2)}) ·{' '}
-                        {bro5Mode ? (
-                          <>
-                            TPSA {cand.report.physchem.tpsa.toFixed(0)} ({cand.deltaMetrics.TPSA >= 0 ? '+' : ''}{cand.deltaMetrics.TPSA.toFixed(0)}) ·{' '}
-                            HBD {cand.report.physchem.hbd} ({cand.deltaMetrics.HBD >= 0 ? '+' : ''}{cand.deltaMetrics.HBD}) ·{' '}
-                            RotB {cand.report.physchem.rotatableBonds} ({cand.deltaMetrics.RotB >= 0 ? '+' : ''}{cand.deltaMetrics.RotB}) ·{' '}
-                            MPS {cand.report.physchem.abbvieMps.toFixed(1)} ·{' '}
-                          </>
-                        ) : (
-                          <>
-                            hERG {cand.report.endpoints.herg.value.toFixed(2)} ({cand.deltaMetrics.hERG >= 0 ? '+' : ''}{cand.deltaMetrics.hERG.toFixed(2)}) ·{' '}
-                            CYP2D6 {cand.report.endpoints.cyp2d6_inh.value.toFixed(2)} ·{' '}
-                          </>
-                        )}
-                        SA {cand.report.physchem.saScore.toFixed(2)} · 유사도 {cand.similarityToParent.toFixed(2)}
+                        <div className="kpi-bar-bg">
+                          <div
+                            className="kpi-bar-fill"
+                            style={{ width: `${Math.min(100, report.mpoScore)}%`, background: mpoColor(report.mpoScore) }}
+                          />
+                        </div>
                       </div>
-
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                        <code
-                          className="mono"
-                          style={{
-                            fontSize: 11,
-                            background: '#f8fafc',
-                            border: '1px solid #e2e8f0',
-                            padding: '3px 7px',
-                            borderRadius: 6,
-                            wordBreak: 'break-all',
-                          }}
+                      <div className="kpi-box">
+                        <div className="kpi-box-label">{report.physchem.modalityRuleName}</div>
+                        <div
+                          className="kpi-box-val"
+                          style={{ color: report.physchem.modalityRulePass ? '#059669' : '#e11d48' }}
                         >
-                          {cand.smiles}
-                        </code>
-                        <button
-                          type="button"
-                          className="adme-btn"
-                          style={{ padding: '4px 8px', fontSize: 11 }}
-                          onClick={() => handleCopy(cand.smiles)}
-                        >
-                          {copiedSmi === cand.smiles ? <Check size={12} color="#059669" /> : <Copy size={12} />}
-                        </button>
+                          {report.physchem.modalityRulePass ? 'Pass' : `${report.physchem.modalityRuleViolations} Fail`}
+                        </div>
+                        <div className="kpi-box-sub mono">MW {report.physchem.mw.toFixed(1)} Da</div>
                       </div>
-                    </div>
-
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                      <button
-                        type="button"
-                        className="adme-btn primary"
-                        onClick={() => {
-                          applyMolecule(cand.smiles, `R${history.length + 1}_${cand.ruleId}`, true, 'input');
-                        }}
-                      >
-                        ✏️ MolPly로 수정
-                      </button>
-                      <button
-                        type="button"
-                        className="adme-btn"
-                        onClick={() => setCompareRank(cand.rank)}
-                      >
-                        📊 레이더 비교
-                      </button>
+                      <div className="kpi-box">
+                        <div className="kpi-box-label">cLogP / LogD</div>
+                        <div className="kpi-box-val mono">{report.physchem.clogp.toFixed(2)}</div>
+                        <div className="kpi-box-sub mono">LogD {report.physchem.logd74.toFixed(2)}</div>
+                      </div>
+                      <div className="kpi-box">
+                        <div className="kpi-box-label">{isEn ? 'Solubility (LogS)' : '수용해도 (LogS)'}</div>
+                        <div className="kpi-box-val mono">{report.endpoints.solubility_logs.value.toFixed(2)}</div>
+                        <div className="kpi-box-sub mono">ESOL {report.physchem.esolLogS}</div>
+                      </div>
+                      <div className="kpi-box">
+                        <div className="kpi-box-label">{bro5Mode ? 'AbbVie MPS' : 'QED / SA'}</div>
+                        <div className="kpi-box-val mono">
+                          {bro5Mode ? report.physchem.abbvieMps.toFixed(1) : report.physchem.qed.toFixed(2)}
+                        </div>
+                        <div className="kpi-box-sub mono">
+                          {bro5Mode ? `RotB ${report.physchem.rotatableBonds}` : `SA ${report.physchem.saScore.toFixed(2)}`}
+                        </div>
+                      </div>
+                      <div className="kpi-box">
+                        <div className="kpi-box-label">{bro5Mode ? 'TPSA / HBD' : `pH ${report.physchem.ph} Charge`}</div>
+                        <div className="kpi-box-val mono">
+                          {bro5Mode
+                            ? `${report.physchem.tpsa.toFixed(0)} Å²`
+                            : report.physchem.netChargePh74 > 0
+                            ? `+${report.physchem.netChargePh74}`
+                            : report.physchem.netChargePh74}
+                        </div>
+                        <div className="kpi-box-sub mono">
+                          {bro5Mode ? `HBD ${report.physchem.hbd} · NH ${report.physchem.exposedAmideNH}` : `TPSA ${report.physchem.tpsa.toFixed(0)} Å²`}
+                        </div>
+                      </div>
                     </div>
                   </div>
-                ))}
-              </>
+                )}
+              </div>
             )}
           </div>
-        )}
 
-        {/* =============================================================== */}
-        {/* TAB 4: LOCAL PYTHON EDITION (ADMET-AI & DOCKSTUDIO)             */}
-        {/* =============================================================== */}
-        {activeTab === 'local' && (
-          <div className="two-col">
-            <div className="adme-card">
-              <h3 style={{ margin: '0 0 10px', fontSize: 16 }}>🧠 로컬 Python 버전 — ADMET-AI 딥러닝 엔진</h3>
-              <p style={{ fontSize: 13, color: '#334155', lineHeight: 1.6 }}>
-                현재 GitHub Pages 웹 버전은 별도 서버 없이 <strong>브라우저 내부(OpenChemLib OSIRIS + QSAR + 32종 SMARTS/MMP)</strong>에서
-                100% 실시간으로 동작합니다.
-                <br />
-                Chemprop-RDKit 기반 <strong>ADMET-AI 딥러닝 25+ 지표 및 FDA 승인약(DrugBank) 백분위</strong>가 필요할 때는
-                로컬 PC에서 아래 명령으로 Python 워크벤치를 실행할 수 있습니다.
-              </p>
-              <pre
-                className="mono"
-                style={{
-                  background: '#0f172a',
-                  color: '#5eead4',
-                  padding: 14,
-                  borderRadius: 10,
-                  fontSize: 12,
-                  overflowX: 'auto',
+          {/* =============================================================== */}
+          {/* TAB 2: ADME(+TOX) ANALYSIS & DIAGNOSIS                          */}
+          {/* =============================================================== */}
+          {activeTab === 'adme' && report && (
+            <>
+              {/* Top 6 KPI Boxes */}
+              <div className="kpi-strip">
+                <div className="kpi-box">
+                  <div className="kpi-box-label">
+                    <span>{isEn ? 'ADME MPO' : '종합 ADME MPO'}</span>
+                    <span className="mp-badge mp-badge-slate">{TPP_SHORT_LABELS[tpp]}</span>
+                  </div>
+                  <div className="kpi-box-val mono" style={{ color: mpoColor(report.mpoScore) }}>
+                    {report.mpoScore.toFixed(1)}
+                    <span style={{ fontSize: 12, fontWeight: 600, color: '#64748b' }}> / 100</span>
+                  </div>
+                  <div className="kpi-bar-bg">
+                    <div
+                      className="kpi-bar-fill"
+                      style={{ width: `${Math.min(100, report.mpoScore)}%`, background: mpoColor(report.mpoScore) }}
+                    />
+                  </div>
+                </div>
+
+                <div className="kpi-box">
+                  <div className="kpi-box-label">{report.physchem.modalityRuleName}</div>
+                  <div
+                    className="kpi-box-val"
+                    style={{ color: report.physchem.modalityRulePass ? '#059669' : '#e11d48' }}
+                  >
+                    {report.physchem.modalityRulePass
+                      ? 'Pass'
+                      : isEn
+                      ? `${report.physchem.modalityRuleViolations} Viol.`
+                      : `${report.physchem.modalityRuleViolations} 위반`}
+                  </div>
+                  <div className="kpi-box-sub mono">
+                    MW {report.physchem.mw.toFixed(1)} ·{' '}
+                    {bro5Mode
+                      ? `MPS ${report.physchem.abbvieMps}`
+                      : `Veber ${report.physchem.veberPass ? 'Pass' : 'Fail'}`}
+                  </div>
+                </div>
+
+                <div className="kpi-box">
+                  <div className="kpi-box-label">cLogP / LogD{report.physchem.ph.toFixed(1)}</div>
+                  <div className="kpi-box-val mono">{report.physchem.clogp.toFixed(2)}</div>
+                  <div className="kpi-box-sub mono">
+                    {isEn ? 'Est. LogD' : '추정 LogD'} {report.physchem.logd74.toFixed(2)}
+                  </div>
+                </div>
+
+                <div className="kpi-box">
+                  <div className="kpi-box-label">{isEn ? 'Solubility (LogS)' : '수용해도 (LogS)'}</div>
+                  <div className="kpi-box-val mono">{report.endpoints.solubility_logs.value.toFixed(2)}</div>
+                  <div className="kpi-box-sub mono">
+                    OSIRIS {report.physchem.osirisLogS} · ESOL {report.physchem.esolLogS}
+                  </div>
+                </div>
+
+                <div className="kpi-box">
+                  <div className="kpi-box-label">
+                    {tpp === 'protac'
+                      ? 'PROTAC MPO'
+                      : tpp === 'cyclic_peptide'
+                      ? 'Cyclic Pep Score'
+                      : bro5Mode
+                      ? 'AbbVie MPS'
+                      : 'QED / SA Score'}
+                  </div>
+                  <div className="kpi-box-val mono">
+                    {tpp === 'protac'
+                      ? `${report.physchem.protacMpoScore.toFixed(1)} / 6`
+                      : tpp === 'cyclic_peptide'
+                      ? `${report.physchem.cyclicPeptideScore.toFixed(1)} / 6`
+                      : bro5Mode
+                      ? report.physchem.abbvieMps.toFixed(1)
+                      : report.physchem.qed.toFixed(2)}
+                  </div>
+                  <div className="kpi-box-sub mono">
+                    {bro5Mode
+                      ? `RotB ${report.physchem.rotatableBonds} · SA ${report.physchem.saScore.toFixed(1)}`
+                      : `SA ${report.physchem.saScore.toFixed(2)} · Fsp3 ${report.physchem.fsp3.toFixed(2)}`}
+                  </div>
+                </div>
+
+                <div className="kpi-box">
+                  <div className="kpi-box-label">
+                    {bro5Mode
+                      ? isEn
+                        ? 'TPSA / Exposed NH'
+                        : 'TPSA / 노출 NH'
+                      : `pH ${report.physchem.ph.toFixed(1)} ${isEn ? 'Net Charge' : '순전하'}`}
+                  </div>
+                  <div className="kpi-box-val mono">
+                    {bro5Mode
+                      ? `${report.physchem.tpsa.toFixed(0)} Å²`
+                      : report.physchem.netChargePh74 > 0
+                      ? `+${report.physchem.netChargePh74}`
+                      : report.physchem.netChargePh74}
+                  </div>
+                  <div className="kpi-box-sub mono">
+                    {bro5Mode
+                      ? `HBD ${report.physchem.hbd} · NH ${report.physchem.exposedAmideNH}`
+                      : `CNS MPO ${report.physchem.cnsMpoScore.toFixed(1)} / 6.0`}
+                  </div>
+                </div>
+              </div>
+
+              {/* 2-Column Visual Pair: 2D Liability Map + 6-Axis Radar */}
+              <div className="split-2">
+                <div className="mp-card">
+                  <div className="mp-card-head">
+                    <span className="mp-card-title">
+                      {isEn ? '2D Structural Liability Highlight' : '2D 취약 부위 하이라이트'}
+                    </span>
+                    <span className="mono" style={{ fontSize: 11, color: '#64748b' }}>
+                      {report.physchem.formula} · MW {report.physchem.mw.toFixed(1)}
+                    </span>
+                  </div>
+                  <div className="mp-card-subbar">
+                    <div className="pill-strip">
+                      <span className="mp-badge mp-badge-rose">{isEn ? 'PAINS / Brenk' : '독성기 (PAINS/Brenk)'}</span>
+                      <span className="mp-badge mp-badge-violet">{isEn ? 'hERG Basic Center' : 'hERG 염기성 중심'}</span>
+                      <span className="mp-badge mp-badge-amber">{isEn ? 'CYP Soft Spot' : 'CYP 대사 취약'}</span>
+                    </div>
+                  </div>
+                  <div className="mp-card-body">
+                    <div
+                      style={{
+                        display: 'flex',
+                        justifyContent: 'center',
+                        background: '#ffffff',
+                        border: '1px solid #f1f5f9',
+                        borderRadius: 8,
+                        padding: 8,
+                      }}
+                      dangerouslySetInnerHTML={{ __html: renderLiabilitySvg(report, 420, 230) }}
+                    />
+
+                    {/* OSIRIS Fragment Toxicity Pill Strip (mirrors MolPly-LCMS Top Ions pills) */}
+                    <div style={{ marginTop: 10, paddingTop: 10, borderTop: '1px solid #f1f5f9' }}>
+                      <div style={{ fontSize: 11, fontWeight: 700, color: '#475569', marginBottom: 6 }}>
+                        OSIRIS Toxicity · Drug-Likeness{' '}
+                        <span className="mono" style={{ color: '#0f172a' }}>
+                          {report.physchem.druglikeness.toFixed(2)}
+                        </span>
+                      </div>
+                      <div className="pill-strip">
+                        {(
+                          [
+                            ['Mutagenic', report.physchem.osirisTox.mutagenic],
+                            ['Tumorigenic', report.physchem.osirisTox.tumorigenic],
+                            ['Irritant', report.physchem.osirisTox.irritant],
+                            ['Reproductive', report.physchem.osirisTox.reproductive],
+                          ] as const
+                        ).map(([lbl, lvl]) => (
+                          <span
+                            key={lbl}
+                            className={`mp-badge ${
+                              lvl === 'high'
+                                ? 'mp-badge-rose'
+                                : lvl === 'low'
+                                ? 'mp-badge-amber'
+                                : 'mp-badge-green'
+                            }`}
+                          >
+                            {lbl}:{' '}
+                            {lvl === 'none'
+                              ? isEn
+                                ? 'None'
+                                : '양호'
+                              : lvl === 'low'
+                              ? isEn
+                                ? 'Low'
+                                : '주의'
+                              : isEn
+                              ? 'High'
+                              : '위험'}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="mp-card">
+                  <div className="mp-card-head">
+                    <span className="mp-card-title">
+                      {isEn ? '6-Axis ADME Profile Radar' : '6축 ADME 프로파일 레이더'}
+                    </span>
+                    <button
+                      type="button"
+                      className="mp-btn mp-btn-sm primary"
+                      onClick={() => setActiveTab('opt')}
+                    >
+                      <Crosshair size={12} /> {isEn ? 'Site Modification →' : '위치 지정 변형 →'}
+                    </button>
+                  </div>
+                  <div className="mp-card-body">
+                    <RadarChart parent={report} lang={lang} />
+                  </div>
+                </div>
+              </div>
+
+              {/* Collapsible Medium-Sized Drug (bRo5) Evaluation Card — shown ONLY when bro5Mode is active */}
+              {bro5Mode && (
+                <div className="mp-card">
+                  <div
+                    className={`mp-card-head collapsible ${bro5PanelOpen ? '' : 'collapsed'}`}
+                    onClick={() => setBro5PanelOpen((v) => !v)}
+                  >
+                    <span className="mp-card-title">
+                      {bro5PanelOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+                      <Layers size={14} color="#7c3aed" />
+                      {isEn
+                        ? `Medium-Sized (bRo5) Modality Evaluation — ${report.physchem.modalityRuleName}`
+                        : `중분자 (bRo5) 모달리티 평가 — ${report.physchem.modalityRuleName}`}
+                    </span>
+                    <span className="mp-collapse-hint">
+                      {bro5PanelOpen ? (isEn ? 'Click to collapse' : '클릭하여 접기') : isEn ? 'Click to expand' : '클릭하여 펼치기'}
+                    </span>
+                  </div>
+                  {bro5PanelOpen && (
+                    <>
+                      <div className="mp-card-subbar">
+                        <div className="chip-row">
+                          {(['protac', 'cyclic_peptide', 'macrocycle'] as TargetProfilePreset[]).map((preset) => (
+                            <button
+                              key={preset}
+                              type="button"
+                              className={`filter-chip ${tpp === preset ? 'blue-active' : ''}`}
+                              onClick={() => handleSelectExplicitTpp(preset)}
+                            >
+                              {TPP_SHORT_LABELS[preset]}
+                            </button>
+                          ))}
+                        </div>
+                        <button
+                          type="button"
+                          className="mp-btn mp-btn-sm"
+                          onClick={() => handleSwitchModalityMode('small')}
+                        >
+                          {isEn ? 'Switch to Small Ro5' : '저분자 Ro5로 전환'}
+                        </button>
+                      </div>
+                      <div className="mp-card-body">
+                        <div className="bro5-metrics-grid">
+                          <div className="bro5-metric-box">
+                            <div className="bro5-metric-label">{isEn ? 'Largest Ring' : '최대 고리 / 매크로사이클'}</div>
+                            <div className="bro5-metric-val mono">
+                              {report.physchem.largestRingSize}
+                              {isEn ? '-ring' : '원'}
+                            </div>
+                            <div className="kpi-box-sub">
+                              {report.physchem.isMacrocycle
+                                ? isEn
+                                  ? 'Macrocycle (≥12)'
+                                  : '매크로사이클 (≥12원)'
+                                : isEn
+                                ? 'Non-macrocyclic'
+                                : '비매크로사이클'}
+                            </div>
+                          </div>
+                          <div className="bro5-metric-box">
+                            <div className="bro5-metric-label">AbbVie MPS (bRo5)</div>
+                            <div
+                              className="bro5-metric-val mono"
+                              style={{
+                                color:
+                                  report.physchem.abbvieMps <= 14
+                                    ? '#059669'
+                                    : report.physchem.abbvieMps <= 18
+                                    ? '#d97706'
+                                    : '#e11d48',
+                              }}
+                            >
+                              {report.physchem.abbvieMps.toFixed(1)}
+                            </div>
+                            <div className="kpi-box-sub">{isEn ? 'Target ≤ 14' : '권장 ≤ 14 (|LogD-3|+Ar+RotB)'}</div>
+                          </div>
+                          <div className="bro5-metric-box">
+                            <div className="bro5-metric-label">{isEn ? 'RotB / HBD' : '회전 결합 / HBD'}</div>
+                            <div className="bro5-metric-val mono">
+                              {report.physchem.rotatableBonds} / {report.physchem.hbd}
+                            </div>
+                            <div className="kpi-box-sub mono">
+                              TPSA {report.physchem.tpsa.toFixed(1)} Å² · HBA {report.physchem.hba}
+                            </div>
+                          </div>
+                          <div className="bro5-metric-box">
+                            <div className="bro5-metric-label">{isEn ? 'Amide N-Me / NH' : '아마이드 N-Me / 노출 NH'}</div>
+                            <div className="bro5-metric-val mono">
+                              {report.physchem.nMethylAmideCount}/{report.physchem.amideBondCount} N-Me
+                            </div>
+                            <div className="kpi-box-sub">
+                              {isEn ? `Exposed NH: ${report.physchem.exposedAmideNH}` : `노출 아마이드 NH: ${report.physchem.exposedAmideNH}개`}
+                            </div>
+                          </div>
+                          <div className="bro5-metric-box">
+                            <div className="bro5-metric-label">PROTAC / Cyclic</div>
+                            <div className="bro5-metric-val mono">
+                              {report.physchem.protacMpoScore.toFixed(1)} / {report.physchem.cyclicPeptideScore.toFixed(1)}
+                            </div>
+                            <div className="kpi-box-sub">{isEn ? 'Out of 6.0' : '6.0 만점 기준'}</div>
+                          </div>
+                        </div>
+
+                        <div className="pill-strip" style={{ marginBottom: 8 }}>
+                          {Object.entries(report.physchem.modalityRuleDetails).map(([ruleLabel, ok]) => (
+                            <span key={ruleLabel} className={`mp-badge ${ok ? 'mp-badge-green' : 'mp-badge-rose'}`}>
+                              {ok ? '✓' : '✕'} {ruleLabel}
+                            </span>
+                          ))}
+                        </div>
+                        <div style={{ fontSize: 12, color: '#334155' }}>
+                          <strong>{isEn ? 'Chameleonicity & Flexibility:' : '카멜레온성 · 유연성 해석:'}</strong>{' '}
+                          {report.physchem.chameleonicityNote}
+                        </div>
+                      </div>
+                    </>
+                  )}
+                </div>
+              )}
+
+              {/* Collapsible Automated Bottleneck Diagnosis */}
+              <div className="mp-card">
+                <div
+                  className={`mp-card-head collapsible ${issuesPanelOpen ? '' : 'collapsed'}`}
+                  onClick={() => setIssuesPanelOpen((v) => !v)}
+                >
+                  <span className="mp-card-title">
+                    {issuesPanelOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+                    <AlertTriangle size={14} color="#d97706" />
+                    {isEn
+                      ? `Automated Bottleneck Diagnosis (${TPP_SHORT_LABELS[tpp]})`
+                      : `자동 병목 진단 (${TPP_SHORT_LABELS[tpp]} 기준)`}
+                    <span className="mp-badge mp-badge-blue mono">{report.issues.length}</span>
+                  </span>
+                  <span className="mp-collapse-hint">
+                    {issuesPanelOpen ? (isEn ? 'Click to collapse' : '클릭하여 접기') : isEn ? 'Click to expand' : '클릭하여 펼치기'}
+                  </span>
+                </div>
+                {issuesPanelOpen && (
+                  <div className="mp-card-body">
+                    {report.issues.length === 0 ? (
+                      <div style={{ color: '#059669', fontWeight: 700, fontSize: 12.5 }}>
+                        {isEn
+                          ? `No major ADME/Tox bottlenecks detected for ${TPP_SHORT_LABELS[tpp]}.`
+                          : `선택한 목표 프로파일(${TPP_SHORT_LABELS[tpp]}) 기준에서 주요 ADME/독성 병목이 탐지되지 않았습니다.`}
+                      </div>
+                    ) : (
+                      report.issues.map((iss, idx) => (
+                        <div key={`${iss.bottleneckKey}_${idx}`} className={`issue-row ${iss.severity}`}>
+                          <div
+                            style={{
+                              display: 'flex',
+                              justifyContent: 'space-between',
+                              alignItems: 'center',
+                              flexWrap: 'wrap',
+                              gap: 8,
+                              marginBottom: 4,
+                            }}
+                          >
+                            <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                              <span className={`mp-badge ${iss.severity === 'fail' ? 'mp-badge-rose' : 'mp-badge-amber'}`}>
+                                {iss.severity === 'fail' ? (isEn ? 'Risk' : '위험') : isEn ? 'Warn' : '주의'}
+                              </span>
+                              <strong style={{ fontSize: 12.5 }}>{iss.title}</strong>
+                              <span className="mp-badge mp-badge-slate">{BOTTLENECK_LABELS[iss.bottleneckKey]}</span>
+                            </div>
+                            {iss.atomIndices.length > 0 && (
+                              <button
+                                type="button"
+                                className="mp-btn mp-btn-sm primary"
+                                onClick={() => handleJumpToRegionOpt(iss.atomIndices)}
+                              >
+                                <Crosshair size={11} /> {isEn ? 'Target & Modify →' : '이 부위 선택 후 변형 →'}
+                              </button>
+                            )}
+                          </div>
+                          <div style={{ fontSize: 12, color: '#334155' }}>{iss.detail}</div>
+                          <div style={{ fontSize: 11.5, color: '#0f766e', fontWeight: 600, marginTop: 4 }}>
+                            {isEn ? 'Strategy:' : '추천 전략:'} {iss.recommendation}
+                          </div>
+                        </div>
+                      ))
+                    )}
+                  </div>
+                )}
+              </div>
+
+              {/* Collapsible Full ADME Endpoint Table (MolPly-LCMS sticky-header .tbl-wrap) */}
+              <div className="mp-card">
+                <div
+                  className={`mp-card-head collapsible ${tablePanelOpen ? '' : 'collapsed'}`}
+                  onClick={() => setTablePanelOpen((v) => !v)}
+                >
+                  <span className="mp-card-title">
+                    {tablePanelOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+                    {isEn
+                      ? `Full ADME(+Tox) Prediction Table (${bro5Mode ? 'bRo5-Calibrated ' : ''}OpenChemLib OSIRIS + QSAR)`
+                      : `전체 ADME(+Tox) 예측 상세표 (${bro5Mode ? 'bRo5 보정 ' : ''}OpenChemLib OSIRIS + QSAR)`}
+                    <span className="mp-badge mp-badge-blue mono">{Object.keys(report.endpoints).length}</span>
+                  </span>
+                  <span className="mp-collapse-hint">
+                    {tablePanelOpen ? (isEn ? 'Click to collapse' : '클릭하여 접기') : isEn ? 'Click to expand' : '클릭하여 펼치기'}
+                  </span>
+                </div>
+                {tablePanelOpen && (
+                  <div className="tbl-wrap">
+                    <table className="mp-table">
+                      <thead>
+                        <tr>
+                          <th>{isEn ? 'Category' : '분류'}</th>
+                          <th>{isEn ? 'Endpoint' : '지표'}</th>
+                          <th>{isEn ? 'Value' : '예측값'}</th>
+                          <th>{isEn ? 'Unit' : '단위'}</th>
+                          <th>{isEn ? `Target (${TPP_SHORT_LABELS[tpp]})` : `권장 기준 (${TPP_SHORT_LABELS[tpp]})`}</th>
+                          <th>{isEn ? 'Status' : '판정'}</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {Object.values(report.endpoints).map((ep) => (
+                          <tr key={ep.key}>
+                            <td style={{ color: '#64748b' }}>{ep.category}</td>
+                            <td style={{ fontWeight: 600 }}>{ep.label}</td>
+                            <td className="mono" style={{ fontWeight: 700, color: '#0f172a' }}>
+                              {ep.value}
+                            </td>
+                            <td style={{ color: '#64748b' }}>{ep.unit}</td>
+                            <td style={{ color: '#64748b' }}>{ep.idealRange}</td>
+                            <td>
+                              <span
+                                className={`mp-badge ${
+                                  ep.status === 'pass'
+                                    ? 'mp-badge-green'
+                                    : ep.status === 'warn'
+                                    ? 'mp-badge-amber'
+                                    : 'mp-badge-rose'
+                                }`}
+                              >
+                                {ep.status === 'pass'
+                                  ? isEn
+                                    ? 'Pass'
+                                    : '양호'
+                                  : ep.status === 'warn'
+                                  ? isEn
+                                    ? 'Warn'
+                                    : '주의'
+                                  : isEn
+                                  ? 'Risk'
+                                  : '위험'}
+                              </span>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+            </>
+          )}
+
+          {/* =============================================================== */}
+          {/* TAB 3: SITE / REGION-TARGETED STRUCTURAL MODIFICATIONS          */}
+          {/* =============================================================== */}
+          {activeTab === 'opt' && report && optResult && displayedOptResult && (
+            <>
+              <MoleculeRegionSelector
+                report={report}
+                selectedAtoms={selectedAtomIndices}
+                selectionMode={selectionMode}
+                topology={optResult.regionTopology}
+                showLiabilities={showLiabilities}
+                onChangeShowLiabilities={setShowLiabilities}
+                onChangeSelectedAtoms={handleSelectRegion}
+                onChangeMode={(mode) => {
+                  setSelectionMode(mode);
+                  setStrategyFilter('all');
+                  setCompareRank(1);
                 }}
-              >
+                lang={lang}
+              />
+
+              {/* Controls + Strategy Diversity Filter Bar (MolPly-LCMS Multi-Spectrum style) */}
+              <div className="mp-card">
+                <div className="mp-card-head">
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                    <span className="mp-card-title">
+                      {selectionMode === 'modify' && selectedAtomIndices.length > 0
+                        ? isEn
+                          ? 'Site / Region-Targeted Modifications'
+                          : '지정 위치 · 영역 집중 변형'
+                        : isEn
+                        ? 'Full-Molecule SMARTS + ChEMBL MMP + bRo5'
+                        : '전체 분자 SMARTS + ChEMBL MMP + bRo5'}
+                    </span>
+                    <span className="mp-badge mp-badge-blue mono">
+                      {isEn
+                        ? `${optResult.totalGenerated} generated · ${displayedCandidates.length} shown (${optResult.elapsedMs}ms)`
+                        : `총 ${optResult.totalGenerated}건 생성 · ${displayedCandidates.length}건 표시 (${optResult.elapsedMs}ms)`}
+                    </span>
+                  </div>
+
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                    <button
+                      type="button"
+                      className={`mp-btn mp-btn-sm ${advancedOptOpen ? 'toggle-on' : ''}`}
+                      onClick={() => setAdvancedOptOpen((v) => !v)}
+                    >
+                      <SlidersHorizontal size={12} /> {isEn ? 'Constraints' : '세부 제약'}
+                    </button>
+                    <button type="button" className="mp-btn mp-btn-sm" onClick={handleExportCsv}>
+                      <Download size={12} /> CSV
+                    </button>
+                    <button type="button" className="mp-btn mp-btn-sm primary" onClick={handleExportSdf}>
+                      <Download size={12} /> SDF (DockStudio)
+                    </button>
+                  </div>
+                </div>
+
+                {/* Subbar: Strategy Diversity Chips + Sort Select */}
+                <div className="mp-card-subbar">
+                  <div className="chip-row">
+                    {(Object.keys(STRATEGY_GROUP_LABELS) as ModificationStrategyGroup[]).map((grp) => {
+                      const cnt = strategyCounts[grp] ?? 0;
+                      if (grp !== 'all' && cnt === 0) return null;
+                      return (
+                        <button
+                          key={grp}
+                          type="button"
+                          className={`filter-chip ${strategyFilter === grp ? 'active' : ''}`}
+                          onClick={() => {
+                            setStrategyFilter(grp);
+                            setCompareRank(1);
+                          }}
+                        >
+                          {strategyLabel(grp)} ({cnt})
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <select
+                    className="mp-select"
+                    style={{ width: 'auto', padding: '4px 8px', fontSize: 11.5 }}
+                    value={sortMode}
+                    onChange={(e) => {
+                      setSortMode(e.target.value as CandidateSortMode);
+                      setCompareRank(1);
+                    }}
+                  >
+                    <option value="diverse">
+                      {isEn ? 'Sort: Balanced Diversity' : '정렬: 다양성 균형 추천'}
+                    </option>
+                    <option value="mpo">
+                      {isEn ? 'Sort: Highest ADME MPO' : '정렬: 종합 ADME MPO 높은 순'}
+                    </option>
+                    <option value="solubility">
+                      {isEn ? 'Sort: Best Solubility (LogS)' : '정렬: 수용해도(LogS) 개선 순'}
+                    </option>
+                    <option value="permeability">
+                      {isEn ? 'Sort: Best Permeability (HBD↓)' : '정렬: 투과도 (HBD↓ · Caco-2↑) 순'}
+                    </option>
+                    <option value="rigid">
+                      {isEn ? 'Sort: Linker Rigidification (MPS↓)' : '정렬: 링커 강직화 (MPS↓ · RotB↓) 순'}
+                    </option>
+                  </select>
+                </div>
+
+                {advancedOptOpen && (
+                  <div className="mp-card-body" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                    {(selectionMode === 'lock' || selectedAtomIndices.length === 0) && (
+                      <div>
+                        <div style={{ fontSize: 11, fontWeight: 700, color: '#475569', marginBottom: 6 }}>
+                          {isEn ? 'Target Bottlenecks' : '집중 개선 병목 선택'}
+                        </div>
+                        <div className="chip-row">
+                          {(Object.keys(BOTTLENECK_LABELS) as BottleneckKey[]).map((k) => {
+                            const active = effectiveCats.includes(k);
+                            return (
+                              <button
+                                key={k}
+                                type="button"
+                                className={`filter-chip ${active ? 'blue-active' : ''}`}
+                                onClick={() => handleToggleCat(k)}
+                              >
+                                {BOTTLENECK_LABELS[k]}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
+                    <div>
+                      <label style={{ display: 'block', fontSize: 11, fontWeight: 700, color: '#475569', marginBottom: 4 }}>
+                        {isEn ? 'Additional Scaffold Lock SMARTS / SMILES (Optional)' : '추가 핵심 골격 고정 SMARTS / SMILES (선택 · Scaffold Lock)'}
+                      </label>
+                      <input
+                        className="mp-input mono"
+                        value={lockedSmarts}
+                        onChange={(e) => setLockedSmarts(e.target.value)}
+                        placeholder={isEn ? 'e.g. c1ccc(NC(=O)c2ccccc2)cc1' : '예: c1ccc(NC(=O)c2ccccc2)cc1 (아마이드 코어 보호)'}
+                      />
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {displayedCandidates.length === 0 ? (
+                <div className="mp-card">
+                  <div className="mp-card-body" style={{ textAlign: 'center', padding: 28, color: '#64748b' }}>
+                    {isEn
+                      ? 'No valid modifications matched the current selection/constraints. Try another atom/region or relax filters.'
+                      : '현재 선택한 영역/제약 조건에서 생성된 변형 후보가 없습니다. 다른 원자·영역을 선택하거나 필터를 완화해 보세요.'}
+                  </div>
+                </div>
+              ) : (
+                <>
+                  {/* Collapsible Pareto + Radar Comparison Pair */}
+                  <div className="mp-card">
+                    <div
+                      className={`mp-card-head collapsible ${chartsPanelOpen ? '' : 'collapsed'}`}
+                      onClick={() => setChartsPanelOpen((v) => !v)}
+                    >
+                      <span className="mp-card-title">
+                        {chartsPanelOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+                        {isEn ? 'Pareto Trade-off & Parent vs Candidate Radar' : 'Pareto 분포 & 원 분자 vs 후보 레이더 비교'}
+                      </span>
+                      <span className="mp-collapse-hint">
+                        {chartsPanelOpen ? (isEn ? 'Click to collapse' : '클릭하여 접기') : isEn ? 'Click to expand' : '클릭하여 펼치기'}
+                      </span>
+                    </div>
+                    {chartsPanelOpen && (
+                      <div className="mp-card-body">
+                        <div className="split-2">
+                          <div>
+                            <div style={{ fontSize: 11.5, fontWeight: 700, color: '#334155', marginBottom: 6 }}>
+                              {isEn ? 'ADME MPO vs SA Score (click point to compare)' : 'ADME MPO vs 합성 난이도 (점 클릭 시 우측 레이더 비교)'}
+                            </div>
+                            <ParetoChart
+                              opt={displayedOptResult}
+                              selectedRank={comparedCand?.rank}
+                              onSelectCandidate={(c) => setCompareRank(c.rank)}
+                              lang={lang}
+                            />
+                          </div>
+                          <div>
+                            <div
+                              style={{
+                                display: 'flex',
+                                justifyContent: 'space-between',
+                                alignItems: 'center',
+                                marginBottom: 6,
+                                gap: 8,
+                              }}
+                            >
+                              <span style={{ fontSize: 11.5, fontWeight: 700, color: '#334155' }}>
+                                {isEn ? 'Parent vs Candidate Comparison' : '원 분자 vs 추천 후보 비교'}
+                              </span>
+                              <select
+                                className="mp-select"
+                                style={{ width: 'auto', maxWidth: 250, padding: '3px 7px', fontSize: 11 }}
+                                value={comparedCand?.rank ?? 1}
+                                onChange={(e) => setCompareRank(Number(e.target.value))}
+                              >
+                                {displayedCandidates.map((c) => (
+                                  <option key={c.rank} value={c.rank}>
+                                    #{c.rank} {c.ruleName} ({c.deltaMpo >= 0 ? '+' : ''}
+                                    {c.deltaMpo.toFixed(1)})
+                                  </option>
+                                ))}
+                              </select>
+                            </div>
+                            <RadarChart parent={optResult.parent} compare={comparedCand?.report} lang={lang} />
+                          </div>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Recommended Candidates Card */}
+                  <div className="mp-card">
+                    <div className="mp-card-head">
+                      <span className="mp-card-title">
+                        {isEn ? 'Recommended Structural Modifications' : '추천 구조 변형 예시'}
+                        <span className="mp-badge mp-badge-blue mono">{displayedCandidates.length}</span>
+                      </span>
+                      <span style={{ fontSize: 11, color: '#64748b' }}>
+                        {isEn ? 'Green highlight = MCS Diff newly introduced / modified region' : '초록색 하이라이트 = MCS Diff 신규 변경·도입 부위'}
+                      </span>
+                    </div>
+
+                    <div>
+                      {displayedCandidates.map((cand) => {
+                        const isCompared = comparedCand?.rank === cand.rank;
+                        return (
+                          <div
+                            key={`${cand.rank}_${cand.ruleId}_${cand.smiles}`}
+                            className={`cand-row ${isCompared ? 'selected-compare' : ''}`}
+                          >
+                            <div
+                              className="cand-svg-box"
+                              dangerouslySetInnerHTML={{
+                                __html: renderDiffSvg(optResult.parent.smiles, cand.smiles, 260, 154),
+                              }}
+                            />
+
+                            <div style={{ minWidth: 0 }}>
+                              <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 5, marginBottom: 4 }}>
+                                <strong style={{ fontSize: 13 }}>
+                                  #{cand.rank} {cand.ruleName}
+                                </strong>
+                                <span className="mp-badge mp-badge-slate">{strategyLabel(cand.strategyGroup)}</span>
+                                <span className="mp-badge mp-badge-blue">{cand.strategyTag}</span>
+                                {cand.mmpEvidence && (
+                                  <span className="mp-badge mp-badge-violet mono">
+                                    MMP N={cand.mmpEvidence.pairCount.toLocaleString()} · ΔLogP{' '}
+                                    {cand.mmpEvidence.medianDeltaLogP >= 0 ? '+' : ''}
+                                    {cand.mmpEvidence.medianDeltaLogP.toFixed(2)}
+                                  </span>
+                                )}
+                                <strong
+                                  className="mono"
+                                  style={{
+                                    color: cand.deltaMpo >= 0 ? '#059669' : '#e11d48',
+                                    fontSize: 12.5,
+                                    marginLeft: 2,
+                                  }}
+                                >
+                                  MPO {cand.report.mpoScore.toFixed(1)} ({cand.deltaMpo >= 0 ? '+' : ''}
+                                  {cand.deltaMpo.toFixed(1)})
+                                </strong>
+                              </div>
+
+                              <div style={{ fontSize: 11.5, color: '#475569', marginBottom: 5 }}>{cand.rationale}</div>
+
+                              {(cand.improvedTags.length > 0 || cand.tradeoffTags.length > 0) && (
+                                <div className="pill-strip" style={{ marginBottom: 5 }}>
+                                  {cand.improvedTags.map((t) => (
+                                    <span key={t} className="mp-badge mp-badge-green">
+                                      ✓ {t}
+                                    </span>
+                                  ))}
+                                  {cand.tradeoffTags.map((t) => (
+                                    <span key={t} className="mp-badge mp-badge-amber">
+                                      ⚠ {t}
+                                    </span>
+                                  ))}
+                                </div>
+                              )}
+
+                              <div className="mono" style={{ fontSize: 11, color: '#334155', marginBottom: 6 }}>
+                                MW {cand.report.physchem.mw.toFixed(1)} · cLogP {cand.report.physchem.clogp.toFixed(2)} (
+                                {cand.deltaMetrics.cLogP >= 0 ? '+' : ''}
+                                {cand.deltaMetrics.cLogP.toFixed(2)}) · LogS{' '}
+                                {cand.report.endpoints.solubility_logs.value.toFixed(2)} (
+                                {cand.deltaMetrics.LogS >= 0 ? '+' : ''}
+                                {cand.deltaMetrics.LogS.toFixed(2)}) ·{' '}
+                                {bro5Mode ? (
+                                  <>
+                                    TPSA {cand.report.physchem.tpsa.toFixed(0)} · HBD {cand.report.physchem.hbd} · RotB{' '}
+                                    {cand.report.physchem.rotatableBonds} · MPS {cand.report.physchem.abbvieMps.toFixed(1)} ·{' '}
+                                  </>
+                                ) : (
+                                  <>
+                                    hERG {cand.report.endpoints.herg.value.toFixed(2)} · CYP2D6{' '}
+                                    {cand.report.endpoints.cyp2d6_inh.value.toFixed(2)} ·{' '}
+                                  </>
+                                )}
+                                SA {cand.report.physchem.saScore.toFixed(2)} · Sim {cand.similarityToParent.toFixed(2)}
+                              </div>
+
+                              <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+                                <code
+                                  className="mono"
+                                  style={{
+                                    fontSize: 10.5,
+                                    background: '#f8fafc',
+                                    border: '1px solid #e2e8f0',
+                                    padding: '2px 6px',
+                                    borderRadius: 5,
+                                    wordBreak: 'break-all',
+                                    color: '#334155',
+                                  }}
+                                >
+                                  {cand.smiles}
+                                </code>
+                                <button
+                                  type="button"
+                                  className="mp-btn mp-btn-sm"
+                                  style={{ padding: '3px 6px' }}
+                                  onClick={() => handleCopy(cand.smiles)}
+                                  title={isEn ? 'Copy candidate SMILES' : '후보 SMILES 복사'}
+                                >
+                                  {copiedSmi === cand.smiles ? <Check size={11} color="#059669" /> : <Copy size={11} />}
+                                </button>
+                              </div>
+                            </div>
+
+                            <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                              <button
+                                type="button"
+                                className="mp-btn primary"
+                                onClick={() =>
+                                  applyMolecule(
+                                    cand.smiles,
+                                    `R${history.length + 1}_${cand.ruleId}`,
+                                    true,
+                                    'input',
+                                    '',
+                                    undefined,
+                                    isEn ? `Loaded #${cand.rank} into MolPly` : `#${cand.rank} 후보를 MolPly로 불러왔습니다.`
+                                  )
+                                }
+                              >
+                                {isEn ? 'Edit in MolPly' : 'MolPly로 수정'}
+                              </button>
+                              <button
+                                type="button"
+                                className={`mp-btn ${isCompared ? 'toggle-on' : ''}`}
+                                onClick={() => setCompareRank(cand.rank)}
+                              >
+                                {isEn ? 'Compare Radar' : '레이더 비교'}
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                </>
+              )}
+            </>
+          )}
+
+          {/* =============================================================== */}
+          {/* TAB 4: METHOD & EXTENSIONS (Exact MolPly-LCMS Tab 3 Layout)     */}
+          {/* =============================================================== */}
+          {activeTab === 'local' && (
+            <>
+              <div className="split-3">
+                <div className="mp-card">
+                  <div className="mp-card-head">
+                    <span className="mp-card-title">{isEn ? 'ADME ENGINE & MODELS' : 'ADME 예측 엔진'}</span>
+                  </div>
+                  <div className="mp-card-body">
+                    <table className="kv-table">
+                      <tbody>
+                        <tr>
+                          <td className="kv-key">{isEn ? 'Runtime' : '실행 환경'}</td>
+                          <td className="kv-val">100% Client-Side JS</td>
+                        </tr>
+                        <tr>
+                          <td className="kv-key">{isEn ? 'Cheminformatics' : '화학 엔진'}</td>
+                          <td className="kv-val">OpenChemLib (OSIRIS)</td>
+                        </tr>
+                        <tr>
+                          <td className="kv-key">{isEn ? 'Small Criteria' : '저분자 기준'}</td>
+                          <td className="kv-val">Lipinski Ro5 · Veber · CNS MPO</td>
+                        </tr>
+                        <tr>
+                          <td className="kv-key">{isEn ? 'Medium Criteria' : '중분자 기준'}</td>
+                          <td className="kv-val">AbbVie MPS · PROTAC · Cyclic Pep</td>
+                        </tr>
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+
+                <div className="mp-card">
+                  <div className="mp-card-head">
+                    <span className="mp-card-title">{isEn ? 'MODIFICATION ENGINE' : '구조 변형 추천 엔진'}</span>
+                  </div>
+                  <div className="mp-card-body">
+                    <table className="kv-table">
+                      <tbody>
+                        <tr>
+                          <td className="kv-key">{isEn ? 'Full Molecule' : '전체 변형'}</td>
+                          <td className="kv-val">32+ SMARTS · ChEMBL MMP</td>
+                        </tr>
+                        <tr>
+                          <td className="kv-key">{isEn ? 'Site / Region' : '위치/영역'}</td>
+                          <td className="kv-val">N-Scan · Exit R-Groups · Linker-Hop</td>
+                        </tr>
+                        <tr>
+                          <td className="kv-key">{isEn ? 'Diff Highlight' : '변경 시각화'}</td>
+                          <td className="kv-val">MCS Substructure Diff SVG</td>
+                        </tr>
+                        <tr>
+                          <td className="kv-key">{isEn ? 'Export Formats' : '내보내기'}</td>
+                          <td className="kv-val">CSV · Multi-SDF · JSON</td>
+                        </tr>
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+
+                <div className="mp-card">
+                  <div className="mp-card-head">
+                    <span className="mp-card-title">{isEn ? 'MOLPLY SUITE & CHANNEL' : 'MolPly 연동 · 배포 채널'}</span>
+                  </div>
+                  <div className="mp-card-body">
+                    <table className="kv-table">
+                      <tbody>
+                        <tr>
+                          <td className="kv-key">{isEn ? 'Channel' : '현재 채널'}</td>
+                          <td className="kv-val">{isDevChannel ? 'DEV (/dev/)' : 'Production (/)'}</td>
+                        </tr>
+                        <tr>
+                          <td className="kv-key">{isEn ? 'Live Editor' : '실시간 에디터'}</td>
+                          <td className="kv-val">
+                            <a href={molplyUrl} target="_blank" rel="noopener noreferrer" style={{ color: '#2563eb' }}>
+                              MolPly ↗
+                            </a>
+                          </td>
+                        </tr>
+                        <tr>
+                          <td className="kv-key">{isEn ? 'Sister App' : '자매 도구'}</td>
+                          <td className="kv-val">
+                            <a
+                              href="https://sbtimlee-git.github.io/molply-lcms/"
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              style={{ color: '#2563eb' }}
+                            >
+                              MolPly-LCMS ↗
+                            </a>
+                          </td>
+                        </tr>
+                        <tr>
+                          <td className="kv-key">{isEn ? 'Repository' : '저장소'}</td>
+                          <td className="kv-val">
+                            <a
+                              href="https://github.com/sbtimlee-git/molply-adme"
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              style={{ color: '#2563eb' }}
+                            >
+                              sbtimlee-git/molply-adme ↗
+                            </a>
+                          </td>
+                        </tr>
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              </div>
+
+              <div className="split-2">
+                <div className="mp-card">
+                  <div className="mp-card-head">
+                    <span className="mp-card-title">
+                      {isEn ? 'Local Python Edition — ADMET-AI Deep Learning' : '로컬 Python 버전 — ADMET-AI 딥러닝 엔진'}
+                    </span>
+                  </div>
+                  <div className="mp-card-body">
+                    <p style={{ margin: '0 0 10px', fontSize: 12.5, color: '#334155', lineHeight: 1.6 }}>
+                      {isEn
+                        ? 'This web app runs 100% locally in your browser via OpenChemLib OSIRIS + QSAR. For Chemprop-RDKit ADMET-AI deep-learning 25+ endpoints & DrugBank percentiles, run the Python workbench locally:'
+                        : '현재 웹 버전은 서버 없이 브라우저 내부(OpenChemLib OSIRIS + QSAR + SMARTS/MMP)에서 100% 실시간 실행됩니다. Chemprop-RDKit 기반 ADMET-AI 딥러닝 25+ 지표 및 DrugBank 백분위가 필요하면 로컬 Python 워크벤치를 실행할 수 있습니다.'}
+                    </p>
+                    <pre
+                      className="mono"
+                      style={{
+                        background: '#0f172a',
+                        color: '#5eead4',
+                        padding: 12,
+                        borderRadius: 8,
+                        fontSize: 11.5,
+                        overflowX: 'auto',
+                        margin: 0,
+                      }}
+                    >
 {`git clone https://github.com/sbtimlee-git/molply-adme.git
 cd molply-adme
 uv sync --extra ai
 uv run streamlit run src/molply_adme/app.py`}
-              </pre>
-            </div>
+                    </pre>
+                  </div>
+                </div>
 
-            <div className="adme-card">
-              <h3 style={{ margin: '0 0 10px', fontSize: 16 }}>🧩 DockStudio 결합력 동시 최적화 연동</h3>
-              <p style={{ fontSize: 13, color: '#334155', lineHeight: 1.6 }}>
-                <strong>3. 구조 변형 추천</strong> 탭에서 다운로드한 <code>molply_adme_candidates.sdf</code>를{' '}
-                <a href="https://github.com/sbtimlee-git/dockstudio" target="_blank" rel="noopener noreferrer">
-                  DockStudio
-                </a>{' '}
-                배치 도킹 탭에 업로드하면 AutoDock Vina 결합력(ΔG · LE)을 즉시 교차 검증할 수 있습니다.
-              </p>
-              <ul style={{ fontSize: 13, color: '#334155', lineHeight: 1.75, paddingLeft: 18 }}>
-                <li>
-                  <code>uv sync --extra dockstudio</code> 설치 시 <code>dockstudio_adapter.py</code> 자동 활성화
-                </li>
-                <li>ADME 상위 Top-K 후보 자동 Vina 배치 도킹 (ΔG &amp; Ligand Efficiency)</li>
-                <li>
-                  <code>find_binding_contacts</code> 기반 단백질 H-bond 리간드 원자 자동 보호 (Auto-Lock)
-                </li>
-                <li>3Dmol.js 결합 포즈 비교 및 OpenMM MD 검증 패키지 내보내기</li>
-              </ul>
-              <div style={{ marginTop: 12 }}>
-                <a className="adme-btn blue" href="./MolPly_ADME_Presentation.pptx" download>
-                  <Download size={14} /> MolPly-ADME 소개 발표 자료 (.pptx) 다운로드
-                </a>
+                <div className="mp-card">
+                  <div className="mp-card-head">
+                    <span className="mp-card-title">
+                      {isEn ? 'DockStudio Co-Optimization & Slides' : 'DockStudio 결합력 동시 최적화 연동'}
+                    </span>
+                  </div>
+                  <div className="mp-card-body">
+                    <p style={{ margin: '0 0 8px', fontSize: 12.5, color: '#334155', lineHeight: 1.6 }}>
+                      {isEn
+                        ? 'Upload the exported molply_adme_candidates.sdf directly into DockStudio batch docking to verify AutoDock Vina affinity (ΔG · LE) alongside ADME.'
+                        : '구조 변형 탭에서 다운로드한 molply_adme_candidates.sdf를 DockStudio 배치 도킹에 업로드하면 AutoDock Vina 결합력(ΔG · LE)을 즉시 교차 검증할 수 있습니다.'}
+                    </p>
+                    <ul style={{ fontSize: 12, color: '#475569', lineHeight: 1.7, paddingLeft: 18, margin: '0 0 12px' }}>
+                      <li>
+                        <code>uv sync --extra dockstudio</code> → <code>dockstudio_adapter.py</code>
+                      </li>
+                      <li>{isEn ? 'Auto Vina batch docking for top-K ADME candidates' : 'ADME 상위 Top-K 후보 자동 Vina 배치 도킹 (ΔG & LE)'}</li>
+                      <li>{isEn ? 'H-bond contact auto-lock for pharmacophore preservation' : '단백질 H-bond 리간드 원자 자동 보호 (Auto-Lock)'}</li>
+                    </ul>
+                    <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                      <a className="mp-btn primary" href={PPTX_DOWNLOAD_URL} download>
+                        <Download size={13} /> {isEn ? 'Download Slides (.pptx)' : '소개 발표 자료 (.pptx)'}
+                      </a>
+                      <a
+                        className="mp-btn"
+                        href="https://github.com/sbtimlee-git/dockstudio"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                      >
+                        DockStudio <ExternalLink size={12} />
+                      </a>
+                    </div>
+                  </div>
+                </div>
               </div>
+            </>
+          )}
+        </main>
+      </div>
+
+      {/* Full-Screen Drag-and-Drop Overlay (Exact MolPly-LCMS UX) */}
+      {isDraggingFile && (
+        <div className="mp-drop-overlay">
+          <div className="mp-drop-modal">
+            <Upload size={34} color="#2563eb" style={{ marginBottom: 10 }} />
+            <div style={{ fontSize: 16, fontWeight: 800, color: '#0f172a', marginBottom: 4 }}>
+              {isEn ? 'Drop MOL / SDF / SMI File' : 'MOL / SDF / SMI 파일을 여기에 놓으세요'}
+            </div>
+            <div style={{ fontSize: 12, color: '#64748b' }}>
+              {isEn
+                ? '100% local parsing in browser — structure loads directly into MolPly-ADME.'
+                : '브라우저에서 100% 로컬 처리되어 MolPly-ADME로 즉시 불러옵니다.'}
             </div>
           </div>
-        )}
-      </main>
+        </div>
+      )}
+
+      {/* Bottom-Right Floating Toast (Exact MolPly-LCMS UX) */}
+      {toast && (
+        <div className={`mp-toast ${toast.error ? 'error' : ''}`} role="status">
+          <span>{toast.msg}</span>
+        </div>
+      )}
     </div>
   );
 };
