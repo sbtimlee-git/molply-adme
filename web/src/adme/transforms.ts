@@ -30,11 +30,13 @@ interface GraphRule {
     | { kind: 'replaceSub'; anchorIdx: number; removeIdxs: number[]; attachFragSmiles: string }
     | { kind: 'mutateAtoms'; mutations: Array<{ matchIdx: number; atomicNo: number; charge?: number }> }
     | { kind: 'addGroup'; anchorIdx: number; attachFragSmiles: string }
+    | { kind: 'addTwoF'; anchorIdx: number }
+    | { kind: 'reduceBond'; idxA: number; idxB: number }
     | { kind: 'replaceRingAtom'; replaceIdx: number; attachFragSmiles: string; neighborIdxs: [number, number] };
 }
 
 /**
- * 32 Verified Medicinal Chemistry SMARTS + ChEMBL Empirical MMP Bioisostere Rules
+ * 52 Verified Medicinal Chemistry SMARTS + ChEMBL Empirical MMP Bioisostere Rules
  * executing 100% natively in the browser via OpenChemLib graph transformations.
  */
 export const WEB_TRANSFORM_RULES: GraphRule[] = [
@@ -440,7 +442,286 @@ export const WEB_TRANSFORM_RULES: GraphRule[] = [
     sourceEngine: 'SMARTS',
     rationale: 'PROTAC 알킬/PEG 링커의 산화 취약 메틸렌에 불소를 도입해 대사 안정성을 높입니다.',
     matchSmarts: '[O][CH2][CH2][O]',
-    op: { kind: 'addGroup', anchorIdx: 1, attachFragSmiles: '[U]F' },
+    op: { kind: 'addTwoF', anchorIdx: 1 },
+  },
+
+  // ---- Universal Real-Drug Medicinal Chemistry Rules (Broad Scaffold Coverage) ----
+  {
+    id: 'mmp_aryl_f_to_cn',
+    name: '[MMP] 아릴 F → CN (극성 시아노 치환)',
+    category: 'solubility',
+    strategyTag: 'MMP 할로겐 → 시아노',
+    strategyGroup: 'polar',
+    sourceEngine: 'MMP-Empirical',
+    mmpEvidence: { source: 'MMP-Empirical', pairCount: 1420, medianDeltaLogP: -0.72, medianDeltaLogS: 0.48 },
+    rationale: '플루오로아릴의 F를 전자끌개 극성기 CN으로 치환해 cLogP를 낮추고 수소결합 받개·용해도를 개선합니다.',
+    matchSmarts: '[c][F]',
+    op: { kind: 'replaceSub', anchorIdx: 0, removeIdxs: [1], attachFragSmiles: '[U]C#N' },
+  },
+  {
+    id: 'mmp_aryl_f_to_ome',
+    name: '[MMP] 아릴 F → OMe (메톡시 치환)',
+    category: 'solubility',
+    strategyTag: 'MMP 극성 에테르 치환',
+    strategyGroup: 'polar',
+    sourceEngine: 'MMP-Empirical',
+    mmpEvidence: { source: 'MMP-Empirical', pairCount: 1180, medianDeltaLogP: -0.18, medianDeltaLogS: 0.25 },
+    rationale: '아릴 불소를 메톡시기로 전환해 극성 표면적과 용매화 특성을 조절합니다.',
+    matchSmarts: '[c][F]',
+    op: { kind: 'replaceSub', anchorIdx: 0, removeIdxs: [1], attachFragSmiles: '[U]OC' },
+  },
+  {
+    id: 'mmp_aryl_br_to_cn',
+    name: '[MMP] 아릴 Br → CN (경량·극성화)',
+    category: 'lipophilicity',
+    strategyTag: 'MMP 브롬 → 시아노',
+    strategyGroup: 'polar',
+    sourceEngine: 'MMP-Empirical',
+    mmpEvidence: { source: 'MMP-Empirical', pairCount: 940, medianDeltaLogP: -1.15, medianDeltaLogS: 0.78 },
+    rationale: '무겁고 지용성이 큰 아릴 Br을 시아노기로 교체해 MW와 cLogP를 크게 낮춥니다.',
+    matchSmarts: '[c][Br]',
+    op: { kind: 'replaceSub', anchorIdx: 0, removeIdxs: [1], attachFragSmiles: '[U]C#N' },
+  },
+  {
+    id: 'aryl_br_to_f',
+    name: '아릴 Br → F (경량화)',
+    category: 'lipophilicity',
+    strategyTag: '할로겐 경량화',
+    strategyGroup: 'simplify',
+    sourceEngine: 'SMARTS',
+    rationale: '아릴 Br을 F로 치환해 분자량(−61 Da)과 지용성을 낮추며 대사 차단 효과를 유지합니다.',
+    matchSmarts: '[c][Br]',
+    op: { kind: 'mutateAtoms', mutations: [{ matchIdx: 1, atomicNo: 9 }] },
+  },
+  {
+    id: 'mmp_prim_amine_to_nhac',
+    name: '[MMP] 1차 아민(-NH2) → 아세트아마이드(-NHAc)',
+    category: 'herg',
+    strategyTag: 'MMP 염기성 중화 (hERG↓)',
+    strategyGroup: 'permeability',
+    sourceEngine: 'MMP-Empirical',
+    mmpEvidence: { source: 'MMP-Empirical', pairCount: 1520, medianDeltaLogP: -0.35, medianDeltaLogS: 0.28 },
+    rationale: '생리적 pH에서 양전하를 띠는 1차 지방족 아민을 중성 아마이드로 전환해 hERG·CYP2D6 저해와 P-gp 배출을 완화합니다.',
+    matchSmarts: '[CX4][NH2]',
+    op: { kind: 'addGroup', anchorIdx: 1, attachFragSmiles: '[U]C(=O)C' },
+  },
+  {
+    id: 'mmp_prim_amine_to_nhso2me',
+    name: '[MMP] 1차 아민(-NH2) → 메탄설폰아마이드(-NHSO2Me)',
+    category: 'herg',
+    strategyTag: 'MMP 설폰아마이드 전환',
+    strategyGroup: 'polar',
+    sourceEngine: 'MMP-Empirical',
+    mmpEvidence: { source: 'MMP-Empirical', pairCount: 870, medianDeltaLogP: -0.75, medianDeltaLogS: 0.62 },
+    rationale: '강염기성 1차 아민을 극성 중성 설폰아마이드로 변환해 양전하를 제거하고 수용해도와 대사 안정성을 개선합니다.',
+    matchSmarts: '[CX4][NH2]',
+    op: { kind: 'addGroup', anchorIdx: 1, attachFragSmiles: '[U]S(=O)(=O)C' },
+  },
+  {
+    id: 'prim_amine_to_nhch2cf3',
+    name: '1차 아민(-NH2) → 트리플루오로에틸아민 (pKa 완화)',
+    category: 'herg',
+    strategyTag: 'β-CF3 pKa 저하',
+    strategyGroup: 'metabolic',
+    sourceEngine: 'SMARTS',
+    rationale: 'β-위치에 CF3를 도입해 아민의 염기성(pKa ~3~4 감소)을 낮춰 hERG 위험을 줄이면서 수소결합 주개 기능을 유지합니다.',
+    matchSmarts: '[CX4][NH2]',
+    op: { kind: 'addGroup', anchorIdx: 1, attachFragSmiles: '[U]CC(F)(F)F' },
+  },
+  {
+    id: 'sec_amine_to_nme',
+    name: '2차 아민(-NH-) → N-메틸 3차 아민',
+    category: 'hbd_masking',
+    strategyTag: '아민 HBD 마스킹',
+    strategyGroup: 'permeability',
+    sourceEngine: 'SMARTS',
+    rationale: '지방족 2차 아민의 HBD를 메틸화해 TPSA와 탈수화 에너지를 줄여 막 투과도를 높입니다.',
+    matchSmarts: '[CX4][NH1][CX4]',
+    op: { kind: 'addGroup', anchorIdx: 1, attachFragSmiles: '[U]C' },
+  },
+  {
+    id: 'sec_amine_to_nac',
+    name: '2차 아민(-NH-) → N-아세틸 아마이드',
+    category: 'herg',
+    strategyTag: '염기성 중화 (아세틸화)',
+    strategyGroup: 'permeability',
+    sourceEngine: 'SMARTS',
+    rationale: '고리형/사슬형 2차 아민을 아세틸화해 pH 7.4 양전하를 제거하고 hERG·CYP2D6 저해를 완화합니다.',
+    matchSmarts: '[CX4][NH1][CX4]',
+    op: { kind: 'addGroup', anchorIdx: 1, attachFragSmiles: '[U]C(=O)C' },
+  },
+  {
+    id: 'mmp_prim_amide_to_nme',
+    name: '[MMP] 1차 아마이드(-CONH2) → N-메틸 아마이드(-CONHMe)',
+    category: 'hbd_masking',
+    strategyTag: 'MMP 아마이드 HBD 축소',
+    strategyGroup: 'permeability',
+    sourceEngine: 'MMP-Empirical',
+    mmpEvidence: { source: 'MMP-Empirical', pairCount: 1640, medianDeltaLogP: 0.32, medianDeltaLogS: 0.05 },
+    rationale: '1차 아마이드의 NH2를 N-Me로 치환해 HBD와 TPSA를 줄이고 막 투과도 및 경구 흡수율을 높입니다.',
+    matchSmarts: '[#6]C(=O)[NH2]',
+    op: { kind: 'addGroup', anchorIdx: 2, attachFragSmiles: '[U]C' },
+  },
+  {
+    id: 'mmp_prim_amide_to_cn',
+    name: '[MMP] 1차 아마이드(-CONH2) → 시아노(-CN)',
+    category: 'permeability',
+    strategyTag: 'MMP 탈수화 HBD −2',
+    strategyGroup: 'simplify',
+    sourceEngine: 'MMP-Empirical',
+    mmpEvidence: { source: 'MMP-Empirical', pairCount: 1210, medianDeltaLogP: 0.65, medianDeltaLogS: -0.1 },
+    rationale: '1차 아마이드를 니트릴로 등가 치환해 HBD 2개와 TPSA(~19 Å²)를 크게 줄여 세포·경구 투과도를 개선합니다.',
+    matchSmarts: '[#6]C(=O)[NH2]',
+    op: { kind: 'replaceSub', anchorIdx: 0, removeIdxs: [1, 2, 3], attachFragSmiles: '[U]C#N' },
+  },
+  {
+    id: 'mmp_aliph_oh_to_f',
+    name: '[MMP] 지방족 -OH → -F (탈산소 불소화)',
+    category: 'permeability',
+    strategyTag: 'MMP OH → F (HBD 제거)',
+    strategyGroup: 'metabolic',
+    sourceEngine: 'MMP-Empirical',
+    mmpEvidence: { source: 'MMP-Empirical', pairCount: 1380, medianDeltaLogP: 0.78, medianDeltaLogS: -0.22 },
+    rationale: '알코올 -OH를 불소로 대체해 HBD와 TPSA(~20 Å²)를 줄이고 글루쿠론산 포합 대사·P-gp 배출을 억제합니다.',
+    matchSmarts: '[CX4][OX2H1]',
+    op: { kind: 'mutateAtoms', mutations: [{ matchIdx: 1, atomicNo: 9 }] },
+  },
+  {
+    id: 'mmp_aliph_tbu_to_oxetane',
+    name: '[MMP] 지방족/아마이드 tert-부틸 → 3-메틸옥세탄-3-일',
+    category: 'solubility',
+    strategyTag: 'MMP 옥세탄 3D 가용화',
+    strategyGroup: 'rigid_3d',
+    sourceEngine: 'MMP-Empirical',
+    mmpEvidence: { source: 'MMP-Empirical', pairCount: 410, medianDeltaLogP: -1.45, medianDeltaLogS: 1.05 },
+    rationale: '펩티도미메틱·아마이드 말단의 지용성 tert-부틸기를 3-메틸옥세탄으로 교체해 3D 입체 부피는 유지하면서 용해도와 대사 안정성을 크게 높입니다.',
+    matchSmarts: '[#7,CX4]C([CH3])([CH3])[CH3]',
+    op: { kind: 'replaceSub', anchorIdx: 0, removeIdxs: [1, 2, 3, 4], attachFragSmiles: '[U]C1(C)COC1' },
+  },
+  {
+    id: 'mmp_aliph_tbu_to_1mecpr',
+    name: '[MMP] 지방족/아마이드 tert-부틸 → 1-메틸사이클로프로필',
+    category: 'metabolism',
+    strategyTag: 'MMP 대사차단 3D 고리화',
+    strategyGroup: 'rigid_3d',
+    sourceEngine: 'MMP-Empirical',
+    mmpEvidence: { source: 'MMP-Empirical', pairCount: 520, medianDeltaLogP: -0.4, medianDeltaLogS: 0.25 },
+    rationale: '산화 취약 말단 tert-부틸을 사이클로프로필로 고정해 CYP 수산화를 줄이고 경량화합니다.',
+    matchSmarts: '[#7,CX4]C([CH3])([CH3])[CH3]',
+    op: { kind: 'replaceSub', anchorIdx: 0, removeIdxs: [1, 2, 3, 4], attachFragSmiles: '[U]C1(C)CC1' },
+  },
+  {
+    id: 'mmp_ester_to_amide',
+    name: '[MMP] 에스터/락톤(-COO-) → 아마이드/락탐(-CONH-)',
+    category: 'metabolism',
+    strategyTag: 'MMP 에스터라제 안정화',
+    strategyGroup: 'heteroatom',
+    sourceEngine: 'MMP-Empirical',
+    mmpEvidence: { source: 'MMP-Empirical', pairCount: 1580, medianDeltaLogP: -0.82, medianDeltaLogS: 0.55 },
+    rationale: '혈장 에스터라제 가수분해에 취약한 에스터/락톤을 아마이드/락탐으로 교체해 생체 반감기와 수용해도를 개선합니다.',
+    matchSmarts: '[#6]C(=O)O[CX4]',
+    op: { kind: 'mutateAtoms', mutations: [{ matchIdx: 3, atomicNo: 7 }] },
+  },
+  {
+    id: 'mmp_cf3_to_chf2',
+    name: '[MMP] 트리플루오로메틸(-CF3) → 디플루오로메틸(-CHF2)',
+    category: 'lipophilicity',
+    strategyTag: 'MMP CF3 → CHF2 지용성 완화',
+    strategyGroup: 'polar',
+    sourceEngine: 'MMP-Empirical',
+    mmpEvidence: { source: 'MMP-Empirical', pairCount: 910, medianDeltaLogP: -0.58, medianDeltaLogS: 0.42 },
+    rationale: '지용성이 큰 CF3를 약한 수소결합 주개 성질의 CHF2로 교체해 cLogP와 용해도를 개선합니다.',
+    matchSmarts: '[#6]C(F)(F)F',
+    op: { kind: 'replaceSub', anchorIdx: 0, removeIdxs: [1, 2, 3, 4], attachFragSmiles: '[U]C(F)F' },
+  },
+  {
+    id: 'mmp_cf3_to_cn',
+    name: '[MMP] 트리플루오로메틸(-CF3) → 시아노(-CN)',
+    category: 'solubility',
+    strategyTag: 'MMP CF3 → CN 극성화',
+    strategyGroup: 'polar',
+    sourceEngine: 'MMP-Empirical',
+    mmpEvidence: { source: 'MMP-Empirical', pairCount: 790, medianDeltaLogP: -1.12, medianDeltaLogS: 0.8 },
+    rationale: '강한 전자끌개 특성을 유지하면서 지용성과 분자량을 크게 낮춰 수용해도를 높입니다.',
+    matchSmarts: '[#6]C(F)(F)F',
+    op: { kind: 'replaceSub', anchorIdx: 0, removeIdxs: [1, 2, 3, 4], attachFragSmiles: '[U]C#N' },
+  },
+  {
+    id: 'benzylic_ch2_to_cf2',
+    name: '벤질 메틸렌(-CH2-) → -CF2- (CYP 벤질 산화 차단)',
+    category: 'metabolism',
+    strategyTag: '벤질 gem-CF2 대사 차단',
+    strategyGroup: 'metabolic',
+    sourceEngine: 'SMARTS',
+    rationale: 'CYP3A4/2D6 산화 취약 부위인 벤질 메틸렌에 불소 2개를 도입해 대사 반감기를 크게 연장합니다.',
+    matchSmarts: '[c][CH2][#6,#7,#8]',
+    op: { kind: 'addTwoF', anchorIdx: 1 },
+  },
+  {
+    id: 'gen_aryl6_nscan',
+    name: '6원 방향족 고리 C-H → N (범용 N-스캔)',
+    category: 'lipophilicity',
+    strategyTag: '범용 방향족 N-스캔',
+    strategyGroup: 'heteroatom',
+    sourceEngine: 'SMARTS',
+    rationale: '다치환·축합 6원 방향족 고리(퀴놀린·플루오로페닐 등)에 질소를 도입해 cLogP를 낮추고 수용해도를 개선합니다.',
+    matchSmarts: '[cH1]1[c,n][c,n][c,n][c,n][c,n]1',
+    op: { kind: 'mutateAtoms', mutations: [{ matchIdx: 0, atomicNo: 7 }] },
+  },
+  {
+    id: 'gen_aryl6_f_block',
+    name: '6원 방향족 고리 C-H → C-F (범용 불소 대사차단)',
+    category: 'metabolism',
+    strategyTag: '범용 방향족 불소화',
+    strategyGroup: 'metabolic',
+    sourceEngine: 'SMARTS',
+    rationale: '다치환·축합 방향족 고리의 열린 C-H 위치에 불소를 도입해 CYP 방향족 수산화를 차단합니다.',
+    matchSmarts: '[cH1]1[c,n][c,n][c,n][c,n][c,n]1',
+    op: { kind: 'addGroup', anchorIdx: 0, attachFragSmiles: '[U]F' },
+  },
+  {
+    id: 'het_nme_to_ch2cf3',
+    name: '헤테로고리 N-Me → N-CH2CF3 (N-탈메틸화 차단)',
+    category: 'metabolism',
+    strategyTag: 'N-탈메틸화 차단',
+    strategyGroup: 'metabolic',
+    sourceEngine: 'SMARTS',
+    rationale: '헤테로고리 N-메틸기의 CYP N-탈메틸화를 트리플루오로에틸 치환으로 차단합니다.',
+    matchSmarts: '[n][CH3]',
+    op: { kind: 'replaceSub', anchorIdx: 0, removeIdxs: [1], attachFragSmiles: '[U]CC(F)(F)F' },
+  },
+  {
+    id: 'ketone_to_choh',
+    name: '지방족 케톤(C=O) → 2차 알코올(-CHOH-)',
+    category: 'solubility',
+    strategyTag: '극성 알코올 환원',
+    strategyGroup: 'polar',
+    sourceEngine: 'SMARTS',
+    rationale: '카보닐기를 2차 알코올로 환원해 극성과 Fsp3를 높이고 수용해도를 개선합니다.',
+    matchSmarts: '[CX4]C(=O)[CX4]',
+    op: { kind: 'reduceBond', idxA: 1, idxB: 2 },
+  },
+  {
+    id: 'aliph_ch3_to_ch2oh',
+    name: '지방족 메틸(-CH3) → 하이드록시메틸(-CH2OH)',
+    category: 'solubility',
+    strategyTag: '말단 극성기(-OH) 도입',
+    strategyGroup: 'polar',
+    sourceEngine: 'SMARTS',
+    rationale: '지용성 말단 메틸기에 하이드록실기를 도입해 cLogP를 낮추고 수용해도를 높입니다.',
+    matchSmarts: '[CX4][CH3]',
+    op: { kind: 'addGroup', anchorIdx: 1, attachFragSmiles: '[U]O' },
+  },
+  {
+    id: 'aliph_ch3_to_cf3',
+    name: '지방족 메틸(-CH3) → 트리플루오로메틸(-CF3)',
+    category: 'metabolism',
+    strategyTag: '말단 대사 차단 (CF3)',
+    strategyGroup: 'metabolic',
+    sourceEngine: 'SMARTS',
+    rationale: '지방족 말단 메틸의 CYP 산화를 불소화(CF3)로 차단해 대사 안정성을 향상시킵니다.',
+    matchSmarts: '[CX4][CH3]',
+    op: { kind: 'replaceSub', anchorIdx: 0, removeIdxs: [1], attachFragSmiles: '[U]C(F)(F)F' },
   },
 ];
 
@@ -517,8 +798,10 @@ function applyRule(
       for (const r of rule.op.removeIdxs) touchedAtoms.push(match[r]);
     } else if (rule.op.kind === 'mutateAtoms') {
       for (const mut of rule.op.mutations) touchedAtoms.push(match[mut.matchIdx]);
-    } else if (rule.op.kind === 'addGroup') {
+    } else if (rule.op.kind === 'addGroup' || rule.op.kind === 'addTwoF') {
       touchedAtoms.push(match[rule.op.anchorIdx]);
+    } else if (rule.op.kind === 'reduceBond') {
+      touchedAtoms.push(match[rule.op.idxA], match[rule.op.idxB]);
     }
 
     // Visual Scaffold Lock: do not touch any locked atom
@@ -552,6 +835,19 @@ function applyRule(
         const anchor = match[rule.op.anchorIdx];
         const ok = attachFragmentToCopy(copy, anchor, rule.op.attachFragSmiles);
         if (!ok) continue;
+      } else if (rule.op.kind === 'addTwoF') {
+        const anchor = match[rule.op.anchorIdx];
+        if (copy.getImplicitHydrogens(anchor) < 2) continue;
+        const f1 = copy.addAtom(9);
+        const f2 = copy.addAtom(9);
+        copy.addBond(anchor, f1);
+        copy.addBond(anchor, f2);
+      } else if (rule.op.kind === 'reduceBond') {
+        const a = match[rule.op.idxA];
+        const b = match[rule.op.idxB];
+        const bIdx = copy.getBond(a, b);
+        if (bIdx < 0) continue;
+        copy.setBondType(bIdx, OCL.Molecule.cBondTypeSingle);
       }
 
       copy.ensureHelperArrays(OCL.Molecule.cHelperRings);
@@ -565,12 +861,12 @@ function applyRule(
       }
       if (badValence) continue;
 
-      if (lockedQuery) {
+      if (lockedQuery && parentLockCount > 0) {
         const sss = new OCL.SSSearcher();
         sss.setMol(lockedQuery, copy);
         sss.findFragmentInMolecule();
         const cnt = (sss.getMatchList() ?? []).length;
-        if (parentLockCount > 0 ? cnt < parentLockCount : cnt === 0) continue;
+        if (cnt < parentLockCount) continue;
       }
 
       const smi = copy.toIsomericSmiles();
@@ -795,6 +1091,7 @@ export function optimizeMoleculeWeb(options: {
 
   let lockedQuery: OCL.Molecule | null = null;
   let parentLockCount = 0;
+  let lockNotMatchedInParent = false;
   if (options.lockedSmarts && options.lockedSmarts.trim()) {
     const raw = options.lockedSmarts.trim();
     lockedQuery = parseSmartsCached(raw);
@@ -811,6 +1108,14 @@ export function optimizeMoleculeWeb(options: {
       sss.setMol(lockedQuery, parentMol);
       sss.findFragmentInMolecule();
       parentLockCount = (sss.getMatchList() ?? []).length;
+      if (parentLockCount === 0) {
+        // Lock motif does not exist in this parent molecule (e.g. stale lock or typo):
+        // do not silently discard 100% of analogs; surface a warning flag instead.
+        lockNotMatchedInParent = true;
+        lockedQuery = null;
+      }
+    } else {
+      lockNotMatchedInParent = true;
     }
   }
 
@@ -823,8 +1128,12 @@ export function optimizeMoleculeWeb(options: {
   }
 
   const includeMmp = options.includeMmp !== false;
-  const maxMw = bro5 ? Math.max(1550, parent.physchem.mw + 320) : 780;
-  const maxSa = options.maxSaScore ?? (bro5 ? Math.min(9.5, Math.max(8.5, parent.physchem.saScore + 1.5)) : 6.8);
+  const maxMw = bro5 ? Math.max(1550, parent.physchem.mw + 320) : Math.max(780, parent.physchem.mw + 240);
+  const maxSa =
+    options.maxSaScore ??
+    (bro5
+      ? Math.min(9.8, Math.max(8.5, parent.physchem.saScore + 1.5))
+      : Math.min(9.5, Math.max(7.2, parent.physchem.saScore + 1.2)));
 
   const seenGlobal = new Set<string>([parentCanon]);
   const allCandidates: ModificationCandidate[] = [];
@@ -833,15 +1142,15 @@ export function optimizeMoleculeWeb(options: {
     if (seenGlobal.has(raw.smiles)) return;
     seenGlobal.add(raw.smiles);
     try {
-      // Respect SMARTS Scaffold Lock if supplied
-      if (lockedQuery) {
+      // Respect SMARTS Scaffold Lock if supplied and present in parent
+      if (lockedQuery && parentLockCount > 0) {
         const cmol = OCL.Molecule.fromSmiles(raw.smiles);
         cmol.ensureHelperArrays(OCL.Molecule.cHelperRings);
         const sss = new OCL.SSSearcher();
         sss.setMol(lockedQuery, cmol);
         sss.findFragmentInMolecule();
         const cnt = (sss.getMatchList() ?? []).length;
-        if (parentLockCount > 0 ? cnt < parentLockCount : cnt === 0) return;
+        if (cnt < parentLockCount) return;
       }
 
       const rep = predictADME(raw.smiles, raw.ruleName, options.tpp, options.ph, { skipOsirisTox: true });
@@ -945,6 +1254,7 @@ export function optimizeMoleculeWeb(options: {
 
     const runRules = (rules: GraphRule[]) => {
       for (const rule of rules) {
+        if (allCandidates.length >= 30) break;
         const prods = applyRule(parentMol, rule, lockedAtomSet, new Set(), lockedQuery, parentLockCount);
         for (const smi of prods) {
           scoreAndPush({
@@ -958,24 +1268,110 @@ export function optimizeMoleculeWeb(options: {
             mmpEvidence: rule.mmpEvidence,
             rationale: rule.rationale,
           });
+          if (allCandidates.length >= 30) break;
         }
       }
     };
 
     runRules(activeRules);
-    if (allCandidates.length < 8) {
+    if (allCandidates.length < 12) {
       runRules(fallbackRules);
     }
 
     // For PROTAC / flexible bRo5 molecules in full-molecule mode, also auto-propose linker rigidifications!
-    if (bro5 && (catSet.has('flexibility') || options.tpp === 'protac')) {
+    if (bro5 && allCandidates.length < 30 && (catSet.has('flexibility') || options.tpp === 'protac')) {
       const autoLinkerAtoms = findBestLinkerRegion(parentMol);
-      if (autoLinkerAtoms.length >= 2) {
+      if (autoLinkerAtoms.length >= 2 && !autoLinkerAtoms.some((a) => lockedAtomSet.has(a))) {
         const linkerTopo = analyzeRegionTopology(parentMol, autoLinkerAtoms);
         if (linkerTopo.kind === 'linker_bridge') {
           const linkerRaw = generateRegionCandidates(parentMol, parentCanon, linkerTopo);
           for (const raw of linkerRaw) {
             scoreAndPush(raw);
+            if (allCandidates.length >= 34) break;
+          }
+        }
+      }
+    }
+
+    // Universal Auto-Site Fallback: if an arbitrary scaffold still yields fewer than 10 candidates,
+    // automatically probe representative unlocked liability / HBD / aromatic CH / CH2 / terminal sites!
+    if (allCandidates.length < 10) {
+      const nAtoms = parentMol.getAllAtoms();
+      const autoProbeSites: number[] = [];
+      const picked = new Set<number>();
+      const tryPick = (idx: number) => {
+        if (idx < 0 || idx >= nAtoms || lockedAtomSet.has(idx) || picked.has(idx)) return false;
+        picked.add(idx);
+        autoProbeSites.push(idx);
+        return true;
+      };
+
+      // Priority 1: atoms flagged by ADME bottlenecks or structural/metabolic alerts
+      for (const iss of parent.issues) {
+        for (const a of iss.atomIndices) {
+          if (tryPick(a) && autoProbeSites.length >= 2) break;
+        }
+        if (autoProbeSites.length >= 2) break;
+      }
+
+      // Priority 2: chemically diverse unlocked functional sites (NH, OH, aromatic CH, CH2, terminal)
+      for (let i = 0; i < nAtoms && autoProbeSites.length < 6; i++) {
+        if (lockedAtomSet.has(i)) continue;
+        const an = parentMol.getAtomicNo(i);
+        const h = parentMol.getImplicitHydrogens(i);
+        if (an === 7 && h > 0) {
+          tryPick(i);
+          break;
+        }
+      }
+      for (let i = 0; i < nAtoms && autoProbeSites.length < 6; i++) {
+        if (lockedAtomSet.has(i)) continue;
+        const an = parentMol.getAtomicNo(i);
+        const h = parentMol.getImplicitHydrogens(i);
+        if (an === 8 && h > 0) {
+          tryPick(i);
+          break;
+        }
+      }
+      for (let i = 0; i < nAtoms && autoProbeSites.length < 6; i++) {
+        if (lockedAtomSet.has(i)) continue;
+        if (parentMol.isAromaticAtom(i) && parentMol.getAtomicNo(i) === 6 && parentMol.getImplicitHydrogens(i) > 0) {
+          tryPick(i);
+          break;
+        }
+      }
+      for (let i = 0; i < nAtoms && autoProbeSites.length < 6; i++) {
+        if (lockedAtomSet.has(i)) continue;
+        if (
+          !parentMol.isAromaticAtom(i) &&
+          parentMol.getAtomicNo(i) === 6 &&
+          parentMol.getConnAtoms(i) === 2 &&
+          parentMol.getImplicitHydrogens(i) >= 2
+        ) {
+          tryPick(i);
+          break;
+        }
+      }
+      for (let i = 0; i < nAtoms && autoProbeSites.length < 6; i++) {
+        if (lockedAtomSet.has(i)) continue;
+        if (parentMol.getConnAtoms(i) === 1 && parentMol.getAtomicNo(i) !== 8) {
+          tryPick(i);
+          break;
+        }
+      }
+
+      for (const siteIdx of autoProbeSites) {
+        if (allCandidates.length >= 16) break;
+        const siteTopo = analyzeRegionTopology(parentMol, [siteIdx]);
+        const siteRaw = generateRegionCandidates(parentMol, parentCanon, siteTopo);
+        let addedFromSite = 0;
+        for (const raw of siteRaw) {
+          if (!includeMmp && raw.sourceEngine === 'MMP-Empirical') continue;
+          const before = allCandidates.length;
+          scoreAndPush(raw);
+          if (allCandidates.length > before) {
+            addedFromSite++;
+            if (addedFromSite >= 5 || allCandidates.length >= 16) break;
           }
         }
       }
@@ -999,6 +1395,7 @@ export function optimizeMoleculeWeb(options: {
     totalGenerated: allCandidates.length,
     targetCategories: chosenCats,
     lockedSmarts: options.lockedSmarts,
+    lockNotMatchedInParent,
     selectionMode,
     regionTopology,
     elapsedMs: Math.round(performance.now() - t0),

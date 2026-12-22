@@ -764,7 +764,8 @@ export const App: React.FC = () => {
       nextTab?: TabId,
       exampleName = '',
       exampleDefaultTpp?: TargetProfilePreset,
-      notifyMsg?: string
+      notifyMsg?: string,
+      exampleDefaultLock?: string
     ) => {
       try {
         if (exampleDefaultTpp) {
@@ -779,15 +780,23 @@ export const App: React.FC = () => {
         }
         const effectiveForMol = resolveTppForSmiles(smi, exampleDefaultTpp);
         const rep = predictADME(smi, name, effectiveForMol, ph);
+        const isSameMolecule = rep.smiles === currentSmilesRef.current;
         currentSmilesRef.current = rep.smiles;
         setCurrentSmiles(rep.smiles);
         setSmilesDraft(rep.smiles);
         setCurrentName(name);
         setSelectedExampleName(exampleName);
-        setSelectedCats([]);
-        setSelectedAtomIndices([]);
-        setStrategyFilter('all');
-        setCompareRank(1);
+        if (exampleDefaultLock !== undefined) {
+          setLockedSmarts(exampleDefaultLock);
+        } else if (!isSameMolecule) {
+          setLockedSmarts('');
+        }
+        if (!isSameMolecule) {
+          setSelectedCats([]);
+          setSelectedAtomIndices([]);
+          setStrategyFilter('all');
+          setCompareRank(1);
+        }
         if (pushToMolply) {
           molplyRef.current?.loadMolecule(rep.smiles, name);
         }
@@ -805,7 +814,6 @@ export const App: React.FC = () => {
 
   const handleSelectExample = useCallback(
     (ex: ExamplePreset) => {
-      setLockedSmarts(ex.defaultLock ?? '');
       applyMolecule(
         ex.smiles,
         ex.name,
@@ -813,7 +821,8 @@ export const App: React.FC = () => {
         undefined,
         ex.name,
         ex.defaultTpp,
-        isEn ? `Loaded ${ex.name}` : `${ex.name} 예시 분자를 불러왔습니다.`
+        isEn ? `Loaded ${ex.name}` : `${ex.name} 예시 분자를 불러왔습니다.`,
+        ex.defaultLock ?? ''
       );
     },
     [applyMolecule, isEn]
@@ -852,6 +861,7 @@ export const App: React.FC = () => {
             currentSmilesRef.current = rep.smiles;
             setCurrentSmiles(rep.smiles);
             setSelectedExampleName('');
+            setLockedSmarts('');
             setSelectedCats([]);
             setSelectedAtomIndices([]);
             setStrategyFilter('all');
@@ -892,7 +902,7 @@ export const App: React.FC = () => {
     } catch {
       shouldPush = true;
     }
-    applyMolecule(smilesDraft, currentName || 'Custom Molecule', shouldPush, 'adme', selectedExampleName);
+    applyMolecule(smilesDraft, currentName || 'Custom Molecule', shouldPush, 'adme', shouldPush ? '' : selectedExampleName);
   }, [smilesDraft, currentName, selectedExampleName, applyMolecule]);
 
   const handleApplySmilesDraft = useCallback(() => {
@@ -2309,10 +2319,16 @@ export const App: React.FC = () => {
                     </button>
                     <button
                       type="button"
-                      className={`mp-btn mp-btn-sm ${advancedOptOpen ? 'toggle-on' : ''}`}
+                      className={`mp-btn mp-btn-sm ${advancedOptOpen || lockedSmarts.trim() ? 'toggle-on' : ''}`}
                       onClick={() => setAdvancedOptOpen((v) => !v)}
                     >
-                      <SlidersHorizontal size={12} /> {isEn ? 'Constraints' : '세부 제약'}
+                      <SlidersHorizontal size={12} />{' '}
+                      {isEn ? 'Constraints' : '세부 제약'}
+                      {lockedSmarts.trim() && (
+                        <span style={{ fontSize: 10, fontWeight: 700, marginLeft: 3 }}>
+                          ({isEn ? 'Lock' : '잠금'})
+                        </span>
+                      )}
                     </button>
                     <button type="button" className="mp-btn mp-btn-sm" onClick={handleExportCsv}>
                       <Download size={12} /> CSV
@@ -2397,15 +2413,33 @@ export const App: React.FC = () => {
                       </div>
                     )}
                     <div>
-                      <label style={{ display: 'block', fontSize: 11, fontWeight: 700, color: '#475569', marginBottom: 4 }}>
-                        {isEn ? 'Additional Scaffold Lock SMARTS / SMILES (Optional)' : '추가 핵심 골격 고정 SMARTS / SMILES (선택 · Scaffold Lock)'}
-                      </label>
+                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 4 }}>
+                        <label style={{ fontSize: 11, fontWeight: 700, color: '#475569' }}>
+                          {isEn ? 'Additional Scaffold Lock SMARTS / SMILES (Optional)' : '추가 핵심 골격 고정 SMARTS / SMILES (선택 · Scaffold Lock)'}
+                        </label>
+                        {lockedSmarts.trim() && (
+                          <button
+                            type="button"
+                            className="mp-btn mp-btn-sm"
+                            onClick={() => setLockedSmarts('')}
+                          >
+                            {isEn ? 'Clear Lock' : '고정 해제'}
+                          </button>
+                        )}
+                      </div>
                       <input
                         className="mp-input mono"
                         value={lockedSmarts}
                         onChange={(e) => setLockedSmarts(e.target.value)}
                         placeholder={isEn ? 'e.g. c1ccc(NC(=O)c2ccccc2)cc1' : '예: c1ccc(NC(=O)c2ccccc2)cc1 (아마이드 코어 보호)'}
                       />
+                      {optResult?.lockNotMatchedInParent && lockedSmarts.trim() && (
+                        <div style={{ fontSize: 11, color: '#d97706', marginTop: 4 }}>
+                          {isEn
+                            ? 'Notice: The Scaffold Lock SMARTS does not match the current molecule and was bypassed automatically.'
+                            : '안내: 입력된 핵심 골격 고정 SMARTS가 현재 분자에 존재하지 않아 자동으로 무시되었습니다.'}
+                        </div>
+                      )}
                     </div>
                   </div>
                 )}
@@ -2414,18 +2448,35 @@ export const App: React.FC = () => {
               {displayedCandidates.length === 0 ? (
                 <div className="mp-card">
                   <div className="mp-card-body" style={{ textAlign: 'center', padding: 28, color: '#64748b' }}>
-                    <div style={{ marginBottom: 10 }}>
+                    <div style={{ marginBottom: 12 }}>
                       {isEn
-                        ? 'No automatic modifications matched the current constraints. Try relaxing filters or draw your own analog!'
-                        : '현재 선택한 영역/제약 조건에서 생성된 변형 후보가 없습니다. 필터를 완화하거나 직접 변형 구조를 그려 추가해 보세요.'}
+                        ? 'No automatic modifications matched the current region or constraints. Try resetting constraints or draw your own analog!'
+                        : '현재 선택한 영역/제약 조건에서 생성된 변형 후보가 없습니다. 제약/선택 영역을 초기화하거나 직접 변형 구조를 그려 추가해 보세요.'}
                     </div>
-                    <button
-                      type="button"
-                      className="mp-btn teal"
-                      onClick={() => setCustomModalSeed({ smiles: report.smiles, label: report.name })}
-                    >
-                      <Plus size={13} /> {isEn ? 'Draw Custom Analog' : '직접 그려서 후보 추가'}
-                    </button>
+                    <div style={{ display: 'flex', justifyContent: 'center', gap: 8, flexWrap: 'wrap' }}>
+                      {(selectedAtomIndices.length > 0 || lockedSmarts.trim() || selectedCats.length > 0 || strategyFilter !== 'all') && (
+                        <button
+                          type="button"
+                          className="mp-btn"
+                          onClick={() => {
+                            setSelectedAtomIndices([]);
+                            setLockedSmarts('');
+                            setSelectedCats([]);
+                            setStrategyFilter('all');
+                            setCompareRank(1);
+                          }}
+                        >
+                          {isEn ? 'Reset Region & Constraints' : '영역 · 제약 초기화'}
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        className="mp-btn teal"
+                        onClick={() => setCustomModalSeed({ smiles: report.smiles, label: report.name })}
+                      >
+                        <Plus size={13} /> {isEn ? 'Draw Custom Analog' : '직접 그려서 후보 추가'}
+                      </button>
+                    </div>
                   </div>
                 </div>
               ) : (

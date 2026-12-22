@@ -416,15 +416,25 @@ function analyzeAmideBonds(mol: OCL.Molecule): {
 }
 
 function hasProtacSignature(mol: OCL.Molecule): boolean {
-  // Detect CRBN glutarimide warhead, VHL hydroxyproline warhead, or PEG2+ flexible linker with large MW
+  // Detect CRBN glutarimide warhead, VHL hydroxyproline warhead, or acyclic PEG2+ flexible linker
   const crbnMatches = findSmartsMatches(mol, 'O=C1CCC(N)C(=O)N1');
   if (crbnMatches.length > 0) return true;
   const vhlMatches = findSmartsMatches(mol, 'OC1CC(C(=O)N)N(C1)C=O');
   if (vhlMatches.length > 0) return true;
   const props = new OCL.MoleculeProperties(mol);
-  const pegMatches = findSmartsMatches(mol, 'OCCOCCO');
-  if (pegMatches.length > 0 && props.rotatableBondCount >= 11) return true;
+  const pegMatches = findSmartsMatches(mol, 'O[CH2][CH2]O[CH2][CH2]O');
+  const hasAcyclicPeg = pegMatches.some((match) => match.every((idx) => !mol.isRingAtom(idx)));
+  if (hasAcyclicPeg && props.rotatableBondCount >= 11) return true;
   return false;
+}
+
+function countPeptideBackboneMotifs(mol: OCL.Molecule): number {
+  const matches = findSmartsMatches(mol, '[#7][CX4]C(=O)[#7]');
+  const uniqueCarbonyls = new Set<number>();
+  for (const m of matches) {
+    if (m.length >= 3) uniqueCarbonyls.add(m[2]);
+  }
+  return uniqueCarbonyls.size;
 }
 
 /**
@@ -442,6 +452,7 @@ export function detectAutoModalityPreset(
     const { largestRingSize } = findLargestFundamentalRing(mol);
     const isMacrocycle = largestRingSize >= 12;
     const { amideBondCount } = analyzeAmideBonds(mol);
+    const peptideBackboneCount = countPeptideBackboneMotifs(mol);
 
     if (isMacrocycle && amideBondCount >= 3) {
       return 'cyclic_peptide';
@@ -452,7 +463,7 @@ export function detectAutoModalityPreset(
     if (mw >= 550 && hasProtacSignature(mol)) {
       return 'protac';
     }
-    if (amideBondCount >= 3 && mw >= 420) {
+    if ((amideBondCount >= 3 && mw > 500) || (amideBondCount >= 3 && mw >= 450 && peptideBackboneCount >= 2)) {
       return 'linear_peptide';
     }
     if (mw > 500) {
@@ -803,6 +814,7 @@ export function predictADME(
   const modalityRulePass = modalityRuleViolations <= modalityAllowedViolations;
 
   // Auto-detect suggested medium-sized modality if user is on a small-molecule preset
+  const peptideBackboneCount = countPeptideBackboneMotifs(mol);
   let suggestedPreset: TargetProfilePreset | undefined;
   if (isMacrocycle && amideBondCount >= 3) {
     suggestedPreset = 'cyclic_peptide';
@@ -810,7 +822,7 @@ export function predictADME(
     suggestedPreset = 'macrocycle';
   } else if (mw >= 550 && hasProtacSignature(mol)) {
     suggestedPreset = 'protac';
-  } else if (amideBondCount >= 3 && mw >= 420) {
+  } else if ((amideBondCount >= 3 && mw > 500) || (amideBondCount >= 3 && mw >= 450 && peptideBackboneCount >= 2)) {
     suggestedPreset = 'linear_peptide';
   } else if (mw > 500) {
     suggestedPreset = 'bro5_general';

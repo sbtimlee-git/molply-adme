@@ -202,6 +202,7 @@ export interface OptimizationResult {
   totalGenerated: number;
   targetCategories: BottleneckKey[];
   lockedSmarts?: string;
+  lockNotMatchedInParent?: boolean;
   selectionMode: RegionSelectionMode;
   regionTopology: RegionTopology;
   elapsedMs: number;

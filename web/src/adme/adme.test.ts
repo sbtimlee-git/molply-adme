@@ -242,6 +242,52 @@ describe('MolPly-ADME Client-Side Web Engine', () => {
     expect(customOnly.length).toBe(1);
     expect(customOnly[0].ruleName).toBe('직접 설계 #1');
   });
+
+  it('generates rich modifications for diverse real-world drugs (Saquinavir, Sitagliptin, Artemisinin, Testosterone) and safely bypasses stale non-matching Scaffold Locks', () => {
+    const saquinavir =
+      'CC(C)(C)NC(=O)[C@@H]1C[C@@H]2CCCC[C@@H]2CN1C[C@@H](O)[C@H](Cc1ccccc1)NC(=O)[C@H](CC(N)=O)NC(=O)c1ccc2ccccc2n1';
+    const sitagliptin = 'N[C@@H](CC(=O)N1CCn2c(nnc2C(F)(F)F)C1)Cc1cc(F)c(F)cc1F';
+    const artemisinin = 'C[C@@H]1CC[C@H]2[C@@H](C)C(=O)O[C@@H]3O[C@@]4(C)CC[C@@H]1[C@]23OO4';
+    const testosterone = 'C[C@]12CC[C@H]3[C@@H](CCC4=CC(=O)CC[C@@]43C)[C@@H]1CC[C@@H]2O';
+    const remdesivir = 'CCC(CC)COC(=O)[C@H](C)N[P@](=O)(OC[C@H]1O[C@](C#N)(c2ccc3c(N)ncnn23)[C@H](O)[C@@H]1O)Oc1ccccc1';
+    const apixaban = 'COc1ccc(-n2nc(C(N)=O)c3c2C(=O)N(c2ccc(N4CCCCC4=O)cc2)CC3)cc1';
+
+    // Accurate auto-classification
+    expect(detectAutoModalityPreset(saquinavir)).toBe('linear_peptide');
+    expect(detectAutoModalityPreset(remdesivir)).toBe('bro5_general');
+    expect(detectAutoModalityPreset(apixaban)).toBe('oral');
+
+    // Saquinavir must generate rich modifications even if a stale non-matching Scaffold Lock was left over
+    const saqOpt = optimizeMoleculeWeb({
+      parentSmiles: saquinavir,
+      parentName: 'Saquinavir',
+      tpp: 'linear_peptide',
+      ph: 7.4,
+      lockedSmarts: 'c1ccc(NC(=O)c2ccccc2)cc1',
+      sortMode: 'diverse',
+      topK: 20,
+    });
+    expect(saqOpt.lockNotMatchedInParent).toBe(true);
+    expect(saqOpt.totalGenerated).toBeGreaterThanOrEqual(12);
+    expect(saqOpt.candidates.length).toBeGreaterThanOrEqual(12);
+
+    // Previously 0-candidate drugs (Sitagliptin, Artemisinin, Testosterone) now produce abundant diverse analogs
+    for (const [name, smi] of [
+      ['Sitagliptin', sitagliptin],
+      ['Artemisinin', artemisinin],
+      ['Testosterone', testosterone],
+    ] as const) {
+      const opt = optimizeMoleculeWeb({
+        parentSmiles: smi,
+        parentName: name,
+        tpp: 'oral',
+        ph: 7.4,
+        sortMode: 'diverse',
+        topK: 20,
+      });
+      expect(opt.totalGenerated).toBeGreaterThanOrEqual(8);
+    }
+  }, 20000);
 });
 
 
