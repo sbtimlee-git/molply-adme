@@ -1,0 +1,500 @@
+{
+  "modelVersion": "1.0.0",
+  "architecture": "3-Fold Two-Branch Residual Multi-Task MLP Ensemble (INT8 ONNX)",
+  "featureDim": 1572,
+  "featurizer": "ECFP4-count(1024) + FCFP4-pharmacophore-count(512) + OCL-PhysChem(36)",
+  "dataset": "Therapeutics Data Commons (TDC) ADME + Tox (24 endpoints, ~119k measurements)",
+  "modelSizeMB": 3.14,
+  "nEnsembleMembers": 3,
+  "testMacroPrimaryScore": 0.8355,
+  "tasks": [
+    {
+      "index": 0,
+      "uiKey": "solubility_logs",
+      "tdcTask": "solubility_aqsoldb",
+      "type": "reg",
+      "primary": true,
+      "nTrainVal": 7782,
+      "nTest": 1979,
+      "metrics": {
+        "tdc_task": "solubility_aqsoldb",
+        "type": "reg",
+        "n_eval": 1979,
+        "spearman": 0.8406,
+        "r2": 0.7222,
+        "mae": 0.8764
+      },
+      "stdThresholds": {
+        "p50_std": 0.2011,
+        "p85_std": 0.3578
+      }
+    },
+    {
+      "index": 1,
+      "uiKey": "caco2",
+      "tdcTask": "caco2_wang",
+      "type": "reg",
+      "primary": true,
+      "nTrainVal": 724,
+      "nTest": 181,
+      "metrics": {
+        "tdc_task": "caco2_wang",
+        "type": "reg",
+        "n_eval": 181,
+        "spearman": 0.8536,
+        "r2": 0.6343,
+        "mae": 0.3321
+      },
+      "stdThresholds": {
+        "p50_std": 0.1067,
+        "p85_std": 0.1991
+      }
+    },
+    {
+      "index": 2,
+      "uiKey": "hia",
+      "tdcTask": "hia_hou",
+      "type": "cls",
+      "primary": true,
+      "nTrainVal": 461,
+      "nTest": 117,
+      "metrics": {
+        "tdc_task": "hia_hou",
+        "type": "cls",
+        "n_eval": 117,
+        "auroc": 0.9749,
+        "brier": 0.0334
+      },
+      "stdThresholds": {
+        "p50_std": 0.0092,
+        "p85_std": 0.0592
+      }
+    },
+    {
+      "index": 3,
+      "uiKey": "bioavailability",
+      "tdcTask": "bioavailability_ma",
+      "type": "cls",
+      "primary": true,
+      "nTrainVal": 512,
+      "nTest": 128,
+      "metrics": {
+        "tdc_task": "bioavailability_ma",
+        "type": "cls",
+        "n_eval": 128,
+        "auroc": 0.7044,
+        "brier": 0.1727
+      },
+      "stdThresholds": {
+        "p50_std": 0.0539,
+        "p85_std": 0.1363
+      }
+    },
+    {
+      "index": 4,
+      "uiKey": "pgp_substrate",
+      "tdcTask": "pgp_broccatelli",
+      "type": "cls",
+      "primary": true,
+      "nTrainVal": 967,
+      "nTest": 245,
+      "metrics": {
+        "tdc_task": "pgp_broccatelli",
+        "type": "cls",
+        "n_eval": 245,
+        "auroc": 0.926,
+        "brier": 0.1081
+      },
+      "stdThresholds": {
+        "p50_std": 0.0486,
+        "p85_std": 0.1639
+      }
+    },
+    {
+      "index": 5,
+      "uiKey": "bbb",
+      "tdcTask": "bbb_martins",
+      "type": "cls",
+      "primary": true,
+      "nTrainVal": 1576,
+      "nTest": 394,
+      "metrics": {
+        "tdc_task": "bbb_martins",
+        "type": "cls",
+        "n_eval": 394,
+        "auroc": 0.9067,
+        "brier": 0.1
+      },
+      "stdThresholds": {
+        "p50_std": 0.0421,
+        "p85_std": 0.1712
+      }
+    },
+    {
+      "index": 6,
+      "uiKey": "ppb",
+      "tdcTask": "ppbr_az",
+      "type": "reg",
+      "primary": true,
+      "nTrainVal": 1290,
+      "nTest": 324,
+      "metrics": {
+        "tdc_task": "ppbr_az",
+        "type": "reg",
+        "n_eval": 324,
+        "spearman": 0.7273,
+        "r2": 0.4239,
+        "mae": 6.6633
+      },
+      "stdThresholds": {
+        "p50_std": 1.0784,
+        "p85_std": 5.2896
+      }
+    },
+    {
+      "index": 7,
+      "uiKey": "cyp3a4_inh",
+      "tdcTask": "cyp3a4_veith",
+      "type": "cls",
+      "primary": true,
+      "nTrainVal": 9852,
+      "nTest": 2465,
+      "metrics": {
+        "tdc_task": "cyp3a4_veith",
+        "type": "cls",
+        "n_eval": 2465,
+        "auroc": 0.8915,
+        "brier": 0.1352
+      },
+      "stdThresholds": {
+        "p50_std": 0.0506,
+        "p85_std": 0.1137
+      }
+    },
+    {
+      "index": 8,
+      "uiKey": "cyp2d6_inh",
+      "tdcTask": "cyp2d6_veith",
+      "type": "cls",
+      "primary": true,
+      "nTrainVal": 10489,
+      "nTest": 2624,
+      "metrics": {
+        "tdc_task": "cyp2d6_veith",
+        "type": "cls",
+        "n_eval": 2624,
+        "auroc": 0.8808,
+        "brier": 0.0867
+      },
+      "stdThresholds": {
+        "p50_std": 0.0312,
+        "p85_std": 0.0801
+      }
+    },
+    {
+      "index": 9,
+      "uiKey": "cyp2c9_inh",
+      "tdcTask": "cyp2c9_veith",
+      "type": "cls",
+      "primary": true,
+      "nTrainVal": 9658,
+      "nTest": 2416,
+      "metrics": {
+        "tdc_task": "cyp2c9_veith",
+        "type": "cls",
+        "n_eval": 2416,
+        "auroc": 0.9048,
+        "brier": 0.1155
+      },
+      "stdThresholds": {
+        "p50_std": 0.0447,
+        "p85_std": 0.0986
+      }
+    },
+    {
+      "index": 10,
+      "uiKey": "cyp2c19_inh",
+      "tdcTask": "cyp2c19_veith",
+      "type": "cls",
+      "primary": true,
+      "nTrainVal": 10116,
+      "nTest": 2531,
+      "metrics": {
+        "tdc_task": "cyp2c19_veith",
+        "type": "cls",
+        "n_eval": 2531,
+        "auroc": 0.9011,
+        "brier": 0.1277
+      },
+      "stdThresholds": {
+        "p50_std": 0.0476,
+        "p85_std": 0.1028
+      }
+    },
+    {
+      "index": 11,
+      "uiKey": "cyp1a2_inh",
+      "tdcTask": "cyp1a2_veith",
+      "type": "cls",
+      "primary": true,
+      "nTrainVal": 10053,
+      "nTest": 2516,
+      "metrics": {
+        "tdc_task": "cyp1a2_veith",
+        "type": "cls",
+        "n_eval": 2516,
+        "auroc": 0.94,
+        "brier": 0.0991
+      },
+      "stdThresholds": {
+        "p50_std": 0.037,
+        "p85_std": 0.0991
+      }
+    },
+    {
+      "index": 12,
+      "uiKey": "clearance_hep",
+      "tdcTask": "clearance_hepatocyte_az",
+      "type": "reg",
+      "primary": true,
+      "nTrainVal": 817,
+      "nTest": 203,
+      "metrics": {
+        "tdc_task": "clearance_hepatocyte_az",
+        "type": "reg",
+        "n_eval": 203,
+        "spearman": 0.5715,
+        "r2": 0.1735,
+        "mae": 28.9087
+      },
+      "stdThresholds": {
+        "p50_std": 4.2623,
+        "p85_std": 14.4134
+      }
+    },
+    {
+      "index": 13,
+      "uiKey": "half_life",
+      "tdcTask": "half_life_obach",
+      "type": "reg",
+      "primary": true,
+      "nTrainVal": 531,
+      "nTest": 134,
+      "metrics": {
+        "tdc_task": "half_life_obach",
+        "type": "reg",
+        "n_eval": 134,
+        "spearman": 0.5352,
+        "r2": 0.0527,
+        "mae": 8.2196
+      },
+      "stdThresholds": {
+        "p50_std": 1.3511,
+        "p85_std": 5.0593
+      }
+    },
+    {
+      "index": 14,
+      "uiKey": "herg",
+      "tdcTask": "herg_karim",
+      "type": "cls",
+      "primary": true,
+      "nTrainVal": 10609,
+      "nTest": 2678,
+      "metrics": {
+        "tdc_task": "herg_karim",
+        "type": "cls",
+        "n_eval": 2678,
+        "auroc": 0.8837,
+        "brier": 0.1411
+      },
+      "stdThresholds": {
+        "p50_std": 0.0748,
+        "p85_std": 0.138
+      }
+    },
+    {
+      "index": 15,
+      "uiKey": "ames",
+      "tdcTask": "ames",
+      "type": "cls",
+      "primary": true,
+      "nTrainVal": 5801,
+      "nTest": 1454,
+      "metrics": {
+        "tdc_task": "ames",
+        "type": "cls",
+        "n_eval": 1454,
+        "auroc": 0.8987,
+        "brier": 0.1282
+      },
+      "stdThresholds": {
+        "p50_std": 0.072,
+        "p85_std": 0.1476
+      }
+    },
+    {
+      "index": 16,
+      "uiKey": "dili",
+      "tdcTask": "dili",
+      "type": "cls",
+      "primary": true,
+      "nTrainVal": 380,
+      "nTest": 95,
+      "metrics": {
+        "tdc_task": "dili",
+        "type": "cls",
+        "n_eval": 95,
+        "auroc": 0.8431,
+        "brier": 0.1602
+      },
+      "stdThresholds": {
+        "p50_std": 0.0688,
+        "p85_std": 0.1498
+      }
+    },
+    {
+      "index": 17,
+      "uiKey": "clintox",
+      "tdcTask": "clintox",
+      "type": "cls",
+      "primary": true,
+      "nTrainVal": 1159,
+      "nTest": 295,
+      "metrics": {
+        "tdc_task": "clintox",
+        "type": "cls",
+        "n_eval": 295,
+        "auroc": 0.8549,
+        "brier": 0.0519
+      },
+      "stdThresholds": {
+        "p50_std": 0.0105,
+        "p85_std": 0.0864
+      }
+    },
+    {
+      "index": 18,
+      "uiKey": "aux_herg_tdc",
+      "tdcTask": "herg",
+      "type": "cls",
+      "primary": false,
+      "nTrainVal": 515,
+      "nTest": 131,
+      "metrics": {
+        "tdc_task": "herg",
+        "type": "cls",
+        "n_eval": 131,
+        "auroc": 0.819,
+        "brier": 0.132
+      },
+      "stdThresholds": {
+        "p50_std": 0.0424,
+        "p85_std": 0.1147
+      }
+    },
+    {
+      "index": 19,
+      "uiKey": "aux_logd74",
+      "tdcTask": "lipophilicity_astrazeneca",
+      "type": "reg",
+      "primary": false,
+      "nTrainVal": 3360,
+      "nTest": 840,
+      "metrics": {
+        "tdc_task": "lipophilicity_astrazeneca",
+        "type": "reg",
+        "n_eval": 840,
+        "spearman": 0.8037,
+        "r2": 0.671,
+        "mae": 0.5357
+      },
+      "stdThresholds": {
+        "p50_std": 0.173,
+        "p85_std": 0.2982
+      }
+    },
+    {
+      "index": 20,
+      "uiKey": "aux_cl_mic",
+      "tdcTask": "clearance_microsome_az",
+      "type": "reg",
+      "primary": false,
+      "nTrainVal": 881,
+      "nTest": 221,
+      "metrics": {
+        "tdc_task": "clearance_microsome_az",
+        "type": "reg",
+        "n_eval": 221,
+        "spearman": 0.6633,
+        "r2": 0.4513,
+        "mae": 17.5854
+      },
+      "stdThresholds": {
+        "p50_std": 2.409,
+        "p85_std": 15.4484
+      }
+    },
+    {
+      "index": 21,
+      "uiKey": "aux_vdss",
+      "tdcTask": "vdss_lombardo",
+      "type": "reg",
+      "primary": false,
+      "nTrainVal": 890,
+      "nTest": 221,
+      "metrics": {
+        "tdc_task": "vdss_lombardo",
+        "type": "reg",
+        "n_eval": 221,
+        "spearman": 0.6403,
+        "r2": 0.1796,
+        "mae": 1.9076
+      },
+      "stdThresholds": {
+        "p50_std": 0.2502,
+        "p85_std": 0.8596
+      }
+    },
+    {
+      "index": 22,
+      "uiKey": "aux_pampa",
+      "tdcTask": "pampa_ncats",
+      "type": "cls",
+      "primary": false,
+      "nTrainVal": 1626,
+      "nTest": 408,
+      "metrics": {
+        "tdc_task": "pampa_ncats",
+        "type": "cls",
+        "n_eval": 408,
+        "auroc": 0.7834,
+        "brier": 0.103
+      },
+      "stdThresholds": {
+        "p50_std": 0.0448,
+        "p85_std": 0.1362
+      }
+    },
+    {
+      "index": 23,
+      "uiKey": "aux_hlm",
+      "tdcTask": "hlm",
+      "type": "cls",
+      "primary": false,
+      "nTrainVal": 4810,
+      "nTest": 1203,
+      "metrics": {
+        "tdc_task": "hlm",
+        "type": "cls",
+        "n_eval": 1203,
+        "auroc": 0.7969,
+        "brier": 0.1711
+      },
+      "stdThresholds": {
+        "p50_std": 0.0654,
+        "p85_std": 0.1216
+      }
+    }
+  ]
+}

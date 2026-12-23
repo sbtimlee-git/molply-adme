@@ -5,6 +5,7 @@ import {
   ChevronDown,
   ChevronRight,
   Copy,
+  Cpu,
   Crosshair,
   Download,
   ExternalLink,
@@ -21,6 +22,13 @@ import {
   Upload,
   X,
 } from 'lucide-react';
+import {
+  getOnnxEngineState,
+  initOnnxMlEngine,
+  predictMlBatch,
+  setMlEngineEnabled,
+  subscribeOnnxEngine,
+} from './adme/onnxMlEngine';
 import {
   detectAutoModalityPreset,
   initOclResources,
@@ -56,6 +64,7 @@ import {
   isBro5Preset,
 } from './adme/types';
 import { CustomModModal } from './components/CustomModModal';
+import { MlModelModal } from './components/MlModelModal';
 import {
   DEFAULT_MOLPLY_URL,
   MolPlyEmbed,
@@ -558,6 +567,9 @@ export const App: React.FC = () => {
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [history, setHistory] = useState<HistoryEntry[]>([]);
   const [oclReady, setOclReady] = useState<boolean>(false);
+  const [mlState, setMlState] = useState(() => getOnnxEngineState());
+  const [mlVersion, setMlVersion] = useState<number>(0);
+  const [mlModalOpen, setMlModalOpen] = useState<boolean>(false);
 
   const autoDetectedTpp: TargetProfilePreset = useMemo(
     () => detectAutoModalityPreset(currentSmiles, smallPreset),
@@ -606,8 +618,15 @@ export const App: React.FC = () => {
     initOclResources().then((ok) => {
       if (active && ok) setOclReady(true);
     });
+    const unsubMl = subscribeOnnxEngine(() => {
+      if (!active) return;
+      setMlState(getOnnxEngineState());
+      setMlVersion((v) => v + 1);
+    });
+    initOnnxMlEngine('.');
     return () => {
       active = false;
+      unsubMl();
       if (liveDebounceRef.current !== null) window.clearTimeout(liveDebounceRef.current);
       if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
     };
@@ -644,6 +663,7 @@ export const App: React.FC = () => {
 
   const report: ADMEReport | null = useMemo(() => {
     void oclReady;
+    void mlVersion;
     try {
       setErrorMsg(null);
       return predictADME(currentSmiles, currentName, tpp, ph);
@@ -651,7 +671,7 @@ export const App: React.FC = () => {
       setErrorMsg(err instanceof Error ? err.message : '유효하지 않은 분자 구조입니다.');
       return null;
     }
-  }, [currentSmiles, currentName, tpp, ph, oclReady]);
+  }, [currentSmiles, currentName, tpp, ph, oclReady, mlVersion]);
 
   const effectiveCats: BottleneckKey[] = useMemo(() => {
     if (selectedCats.length > 0) return selectedCats;
@@ -662,6 +682,7 @@ export const App: React.FC = () => {
 
   const optResult: OptimizationResult | null = useMemo(() => {
     if (!report) return null;
+    void mlVersion;
     try {
       return optimizeMoleculeWeb({
         parentSmiles: report.smiles,
@@ -679,10 +700,11 @@ export const App: React.FC = () => {
     } catch {
       return null;
     }
-  }, [report, tpp, ph, effectiveCats, lockedSmarts, selectedAtomIndices, selectionMode, includeMmp, sortMode]);
+  }, [report, tpp, ph, effectiveCats, lockedSmarts, selectedAtomIndices, selectionMode, includeMmp, sortMode, mlVersion]);
 
   const customCandidates: ModificationCandidate[] = useMemo(() => {
     if (!report) return [];
+    void mlVersion;
     const drafts = customAnalogsByParent[report.smiles] ?? [];
     const list: ModificationCandidate[] = [];
     for (const d of drafts) {
@@ -703,7 +725,28 @@ export const App: React.FC = () => {
       }
     }
     return list;
-  }, [report, customAnalogsByParent, tpp, ph]);
+  }, [report, customAnalogsByParent, tpp, ph, mlVersion]);
+
+  // Run fast local batched ONNX ML inference for parent + all generated/custom candidates
+  useEffect(() => {
+    if (mlState.status !== 'ready' || !mlState.enabled || !report) return;
+    let active = true;
+    const toScore: string[] = [report.smiles];
+    if (optResult) {
+      for (const c of optResult.allCandidates) toScore.push(c.smiles);
+    }
+    for (const c of customCandidates) toScore.push(c.smiles);
+
+    predictMlBatch(toScore).then((newlyScored) => {
+      if (active && newlyScored > 0) {
+        setMlState(getOnnxEngineState());
+        setMlVersion((v) => v + 1);
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [mlState.status, mlState.enabled, report?.smiles, optResult, customCandidates]);
 
   const mergedAllCandidates = useMemo(() => {
     const autoList = optResult?.allCandidates ?? [];
@@ -1526,15 +1569,86 @@ export const App: React.FC = () => {
 
           <div className="mp-sec-divider" />
 
-          {/* 3. CONCISE ENGINE INFO */}
+          {/* 3. PREDICTION ENGINE TOGGLE & CONCISE ENGINE INFO */}
           <section className="mp-sec">
-            <span className="mp-sec-title">
-              {isEn ? 'ENGINES' : '엔진 정보'}
-            </span>
+            <div className="mp-sec-head">
+              <span className="mp-sec-title">
+                {isEn ? 'PREDICTION ENGINE' : '예측 엔진'}
+              </span>
+              <span
+                className={`mp-badge ${
+                  mlState.enabled && mlState.status === 'ready'
+                    ? 'mp-badge-green'
+                    : mlState.enabled && mlState.status === 'loading'
+                    ? 'mp-badge-amber'
+                    : 'mp-badge-slate'
+                }`}
+              >
+                <span
+                  className={`ml-status-dot ${
+                    !mlState.enabled
+                      ? 'qsar'
+                      : mlState.status === 'ready'
+                      ? 'ready'
+                      : mlState.status === 'loading'
+                      ? 'loading'
+                      : mlState.status === 'error'
+                      ? 'error'
+                      : 'qsar'
+                  }`}
+                />
+                {!mlState.enabled
+                  ? 'QSAR'
+                  : mlState.status === 'ready'
+                  ? 'ONNX ML'
+                  : mlState.status === 'loading'
+                  ? isEn
+                    ? 'Loading…'
+                    : '로딩 중…'
+                  : 'Fallback'}
+              </span>
+            </div>
+
+            <div className="side-seg" role="group" aria-label={isEn ? 'ADME Engine Mode' : 'ADME 예측 엔진 선택'}>
+              <button
+                type="button"
+                className={`side-seg-btn ${mlState.enabled ? 'active-auto' : ''}`}
+                onClick={() => {
+                  setMlEngineEnabled(true);
+                  if (mlState.status === 'idle' || mlState.status === 'error') {
+                    initOnnxMlEngine('.');
+                  }
+                }}
+                title={
+                  isEn
+                    ? '3-Fold Multi-Task ONNX Neural Ensemble trained on 24 TDC experimental ADMET datasets (100% browser-local WASM)'
+                    : 'TDC 24종 실측 데이터로 학습한 3-Fold 다중작업 ONNX 신경망 앙상블 (100% 브라우저 로컬 WASM)'
+                }
+              >
+                {isEn ? 'ONNX ML (TDC)' : 'ONNX ML (실측)'}
+              </button>
+              <button
+                type="button"
+                className={`side-seg-btn ${!mlState.enabled ? 'active-small' : ''}`}
+                onClick={() => setMlEngineEnabled(false)}
+                title={
+                  isEn
+                    ? 'Interpretable OpenChemLib OSIRIS + empirical QSAR equations'
+                    : '해석 가능한 OpenChemLib OSIRIS + 경험적 QSAR 수식 모드'
+                }
+              >
+                {isEn ? 'QSAR (Rules)' : 'QSAR (경험식)'}
+              </button>
+            </div>
+
             <div className="engine-info-box">
               <div className="engine-info-row">
                 <span className="engine-info-key">ADME</span>
-                <span className="engine-info-val">OpenChemLib OSIRIS · QSAR</span>
+                <span className="engine-info-val">
+                  {mlState.enabled && mlState.status === 'ready'
+                    ? `ONNX 3-Fold · TDC 24${isEn ? ' tasks' : '종'}`
+                    : 'OpenChemLib OSIRIS · QSAR'}
+                </span>
               </div>
               <div className="engine-info-row">
                 <span className="engine-info-key">{isEn ? 'Criteria' : '해석 기준'}</span>
@@ -1542,12 +1656,26 @@ export const App: React.FC = () => {
               </div>
               <div className="engine-info-row">
                 <span className="engine-info-key">{isEn ? 'Modify' : '구조 변형'}</span>
-                <span className="engine-info-val">SMARTS · ChEMBL MMP · Site</span>
+                <span className="engine-info-val">SMARTS · MMP · Prodrug</span>
               </div>
               <div className="engine-info-row">
                 <span className="engine-info-key">{isEn ? 'Editor' : '2D · 비교'}</span>
                 <span className="engine-info-val">MolPly 2D · MCS Diff</span>
               </div>
+              {mlState.meta && (
+                <button
+                  type="button"
+                  className="ml-bench-link"
+                  onClick={() => setMlModalOpen(true)}
+                  title={isEn ? 'View verified TDC official test benchmark scores' : '공식 TDC 테스트셋 검증 성능표 열기'}
+                >
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                    <Cpu size={12} />
+                    {isEn ? 'TDC Benchmark Card' : 'TDC 검증 성적표'}
+                  </span>
+                  <span className="mono">{mlState.meta.testMacroPrimaryScore.toFixed(3)} ▸</span>
+                </button>
+              )}
             </div>
           </section>
 
@@ -1556,8 +1684,8 @@ export const App: React.FC = () => {
             <Lock size={13} style={{ flexShrink: 0, marginTop: 2 }} />
             <span>
               {isEn
-                ? '100% Local in Browser — Your molecular structures and ADME data never leave your computer.'
-                : '100% 브라우저 로컬 처리 — 입력한 분자 구조와 ADME 데이터는 어떤 서버로도 전송되지 않습니다.'}
+                ? '100% Local in Browser — Your molecular structures and ONNX ML inference never leave your computer.'
+                : '100% 브라우저 로컬 처리 — 입력한 분자 구조와 ONNX ML 추론은 어떤 서버로도 전송되지 않습니다.'}
             </span>
           </div>
         </aside>
@@ -1591,6 +1719,20 @@ export const App: React.FC = () => {
                       }`}
                     >
                       MPO {report.mpoScore.toFixed(1)}
+                    </span>
+                    <span
+                      className={`mp-badge ${report.engineMode === 'onnx-ml' ? 'mp-badge-green' : 'mp-badge-slate'}`}
+                      title={
+                        report.engineMode === 'onnx-ml'
+                          ? isEn
+                            ? `Predicted locally by 3-Fold TDC ONNX ensemble (${report.mlInferenceMs ?? 0}ms)`
+                            : `브라우저 로컬 3-Fold TDC ONNX 앙상블로 예측됨 (${report.mlInferenceMs ?? 0}ms)`
+                          : isEn
+                          ? 'Predicted by OpenChemLib OSIRIS + empirical QSAR'
+                          : 'OpenChemLib OSIRIS + 경험적 QSAR 수식으로 예측됨'
+                      }
+                    >
+                      {report.engineMode === 'onnx-ml' ? 'ONNX ML' : 'QSAR'}
                     </span>
                   </>
                 )}
@@ -2172,66 +2314,140 @@ export const App: React.FC = () => {
                 >
                   <span className="mp-card-title">
                     {tablePanelOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
-                    {isEn
+                    {report.engineMode === 'onnx-ml'
+                      ? isEn
+                        ? 'Full ADME(+Tox) Prediction Table (Browser-Local ONNX ML · TDC 3-Fold Ensemble)'
+                        : '전체 ADME(+Tox) 예측 상세표 (브라우저 로컬 ONNX ML · TDC 3-Fold 앙상블)'
+                      : isEn
                       ? `Full ADME(+Tox) Prediction Table (${bro5Mode ? 'bRo5-Calibrated ' : ''}OpenChemLib OSIRIS + QSAR)`
                       : `전체 ADME(+Tox) 예측 상세표 (${bro5Mode ? 'bRo5 보정 ' : ''}OpenChemLib OSIRIS + QSAR)`}
                     <span className="mp-badge mp-badge-blue mono">{Object.keys(report.endpoints).length}</span>
+                    {report.engineMode === 'onnx-ml' && (
+                      <span className="mp-badge mp-badge-green">ONNX ML</span>
+                    )}
                   </span>
                   <span className="mp-collapse-hint">
                     {tablePanelOpen ? (isEn ? 'Click to collapse' : '클릭하여 접기') : isEn ? 'Click to expand' : '클릭하여 펼치기'}
                   </span>
                 </div>
                 {tablePanelOpen && (
-                  <div className="tbl-wrap">
-                    <table className="mp-table">
-                      <thead>
-                        <tr>
-                          <th>{isEn ? 'Category' : '분류'}</th>
-                          <th>{isEn ? 'Endpoint' : '지표'}</th>
-                          <th>{isEn ? 'Value' : '예측값'}</th>
-                          <th>{isEn ? 'Unit' : '단위'}</th>
-                          <th>{isEn ? `Target (${TPP_SHORT_LABELS[tpp]})` : `권장 기준 (${TPP_SHORT_LABELS[tpp]})`}</th>
-                          <th>{isEn ? 'Status' : '판정'}</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {Object.values(report.endpoints).map((ep) => (
-                          <tr key={ep.key}>
-                            <td style={{ color: '#64748b' }}>{ep.category}</td>
-                            <td style={{ fontWeight: 600 }}>{ep.label}</td>
-                            <td className="mono" style={{ fontWeight: 700, color: '#0f172a' }}>
-                              {ep.value}
-                            </td>
-                            <td style={{ color: '#64748b' }}>{ep.unit}</td>
-                            <td style={{ color: '#64748b' }}>{ep.idealRange}</td>
-                            <td>
-                              <span
-                                className={`mp-badge ${
-                                  ep.status === 'pass'
-                                    ? 'mp-badge-green'
-                                    : ep.status === 'warn'
-                                    ? 'mp-badge-amber'
-                                    : 'mp-badge-rose'
-                                }`}
-                              >
-                                {ep.status === 'pass'
-                                  ? isEn
-                                    ? 'Pass'
-                                    : '양호'
-                                  : ep.status === 'warn'
-                                  ? isEn
-                                    ? 'Warn'
-                                    : '주의'
-                                  : isEn
-                                  ? 'Risk'
-                                  : '위험'}
-                              </span>
-                            </td>
+                  <>
+                    {report.engineMode === 'onnx-ml' && report.physchem.mw > 720 && (
+                      <div
+                        style={{
+                          padding: '6px 14px',
+                          background: '#f5f3ff',
+                          borderBottom: '1px solid #ddd6fe',
+                          fontSize: 11.5,
+                          color: '#5b21b6',
+                        }}
+                      >
+                        {isEn
+                          ? `bRo5 Extrapolation Notice (MW ${report.physchem.mw.toFixed(0)} Da > 720 Da): TDC ML models were trained primarily on small-molecule assays — interpret ML values alongside the bRo5 Modality Evaluation card above.`
+                          : `중분자 외삽 참고 (MW ${report.physchem.mw.toFixed(0)} Da > 720 Da): TDC ML 모델은 주로 저분자 실측 데이터로 학습되었으므로 위 중분자(bRo5) 평가 카드 및 ±σ 불확실성과 함께 해석하세요.`}
+                      </div>
+                    )}
+                    <div className="tbl-wrap">
+                      <table className="mp-table">
+                        <thead>
+                          <tr>
+                            <th>{isEn ? 'Category' : '분류'}</th>
+                            <th>{isEn ? 'Endpoint' : '지표'}</th>
+                            <th>{isEn ? 'Value (±σ)' : '예측값 (±σ)'}</th>
+                            <th>{isEn ? 'Unit' : '단위'}</th>
+                            <th>{isEn ? `Target (${TPP_SHORT_LABELS[tpp]})` : `권장 기준 (${TPP_SHORT_LABELS[tpp]})`}</th>
+                            <th>{isEn ? 'Confidence / Source' : '신뢰도 · 출처'}</th>
+                            <th>{isEn ? 'Status' : '판정'}</th>
                           </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
+                        </thead>
+                        <tbody>
+                          {Object.values(report.endpoints).map((ep) => {
+                            const tip = ep.isMl
+                              ? [
+                                  ep.tdcTask ? `TDC: ${ep.tdcTask}` : null,
+                                  ep.testMetricLabel ?? null,
+                                  ep.uncertainty !== undefined ? `3-Fold σ = ±${ep.uncertainty}` : null,
+                                  ep.oodNote ?? null,
+                                ]
+                                  .filter(Boolean)
+                                  .join(' · ')
+                              : ep.source;
+                            return (
+                              <tr key={ep.key} title={tip}>
+                                <td style={{ color: '#64748b' }}>{ep.category}</td>
+                                <td style={{ fontWeight: 600 }}>{ep.label}</td>
+                                <td className="mono" style={{ fontWeight: 700, color: '#0f172a' }}>
+                                  {ep.value}
+                                  {ep.isMl && ep.uncertainty !== undefined && (
+                                    <span className="ml-uncert-sub">±{ep.uncertainty}</span>
+                                  )}
+                                </td>
+                                <td style={{ color: '#64748b' }}>{ep.unit}</td>
+                                <td style={{ color: '#64748b' }}>{ep.idealRange}</td>
+                                <td>
+                                  {ep.isMl ? (
+                                    <span
+                                      className={`mp-badge ${
+                                        ep.oodNote
+                                          ? 'mp-badge-violet'
+                                          : ep.confidence === 'high'
+                                          ? 'mp-badge-teal'
+                                          : ep.confidence === 'medium'
+                                          ? 'mp-badge-blue'
+                                          : 'mp-badge-amber'
+                                      }`}
+                                      title={tip}
+                                    >
+                                      {ep.oodNote
+                                        ? isEn
+                                          ? 'ML · bRo5'
+                                          : 'ML · 외삽'
+                                        : ep.confidence === 'high'
+                                        ? isEn
+                                          ? 'ML · High'
+                                          : 'ML · 높음'
+                                        : ep.confidence === 'medium'
+                                        ? isEn
+                                          ? 'ML · Med'
+                                          : 'ML · 보통'
+                                        : isEn
+                                        ? 'ML · Low'
+                                        : 'ML · 주의'}
+                                    </span>
+                                  ) : (
+                                    <span className="mp-badge mp-badge-slate">QSAR</span>
+                                  )}
+                                </td>
+                                <td>
+                                  <span
+                                    className={`mp-badge ${
+                                      ep.status === 'pass'
+                                        ? 'mp-badge-green'
+                                        : ep.status === 'warn'
+                                        ? 'mp-badge-amber'
+                                        : 'mp-badge-rose'
+                                    }`}
+                                  >
+                                    {ep.status === 'pass'
+                                      ? isEn
+                                        ? 'Pass'
+                                        : '양호'
+                                      : ep.status === 'warn'
+                                      ? isEn
+                                        ? 'Warn'
+                                        : '주의'
+                                      : isEn
+                                      ? 'Risk'
+                                      : '위험'}
+                                  </span>
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  </>
                 )}
               </div>
             </>
@@ -2895,6 +3111,17 @@ export const App: React.FC = () => {
           lang={lang}
           onClose={() => setCustomModalSeed(null)}
           onAdd={handleAddCustomAnalog}
+        />
+      )}
+
+      {/* Browser-Local ONNX ML Model Card & Verified TDC Test Benchmark Modal */}
+      {mlModalOpen && mlState.meta && (
+        <MlModelModal
+          meta={mlState.meta}
+          loadLatencyMs={mlState.loadLatencyMs}
+          lastBatchInferenceMs={mlState.lastBatchInferenceMs}
+          lang={lang}
+          onClose={() => setMlModalOpen(false)}
         />
       )}
 

@@ -397,6 +397,97 @@ describe('MolPly-ADME Client-Side Web Engine', () => {
     expect(acyProdrugs.some((c) => c.ruleId === 'prodrug_oh_valine_ester')).toBe(true);
     expect(acyProdrugs.some((c) => c.ruleId === 'prodrug_aliph_oh_isobutyryl')).toBe(true);
   }, 25000);
+
+  it('produces bit-exact atom-order-invariant 1572-dim features in featurizer.ts', async () => {
+    const { FEATURE_DIM, featurizeSmiles } = await import('./featurizer');
+    const f1 = featurizeSmiles('CC(=O)Oc1ccccc1C(=O)O');
+    const f2 = featurizeSmiles('O=C(O)c1ccccc1OC(C)=O');
+    expect(f1).not.toBeNull();
+    expect(f2).not.toBeNull();
+    expect(f1!.length).toBe(FEATURE_DIM);
+    expect(FEATURE_DIM).toBe(1572);
+    for (let i = 0; i < FEATURE_DIM; i++) {
+      expect(Number.isFinite(f1![i])).toBe(true);
+      expect(f1![i]).toBe(f2![i]);
+    }
+  });
+
+  it('runs real onnxruntime-web WASM inference on TDC 3-fold ensemble and overlays all 18 endpoints in predictADME', async () => {
+    const fs = await import('node:fs');
+    const path = await import('node:path');
+    const { pathToFileURL } = await import('node:url');
+    const ort = await import('onnxruntime-web/wasm');
+    const { FEATURE_DIM, featurizeSmiles } = await import('./featurizer');
+    const {
+      clearMlPredictionCache,
+      setCachedMlPredictionForTest,
+      setMlEngineEnabled,
+    } = await import('./onnxMlEngine');
+    const { standardizeMolecule } = await import('./predictor');
+
+    const rootDir = path.resolve(process.cwd());
+    const meta = JSON.parse(fs.readFileSync(path.join(rootDir, 'public/models/admet_model_meta.json'), 'utf8'));
+    const modelBytes = new Uint8Array(fs.readFileSync(path.join(rootDir, 'public/models/admet_ensemble.onnx')));
+    ort.env.wasm.wasmPaths = `${pathToFileURL(path.join(rootDir, 'node_modules/onnxruntime-web/dist')).href}/`;
+    ort.env.wasm.numThreads = 1;
+    const sess = await ort.InferenceSession.create(modelBytes, { executionProviders: ['wasm'] });
+
+    const testCases = [
+      { name: 'Caffeine', smi: 'Cn1cnc2c1c(=O)n(C)c(=O)n2C' },
+      { name: 'Nitro-Aniline', smi: 'Nc1ccc(Cc2ccc([N+](=O)[O-])cc2)cc1' },
+      { name: 'Tenofovir', smi: 'C[C@H](Cn1cnc2c(N)ncnc21)OCP(=O)(O)O' },
+      { name: 'TDF', smi: 'C[C@H](Cn1cnc2c(N)ncnc21)OCP(=O)(OCOC(=O)OC(C)C)OCOC(=O)OC(C)C' },
+    ];
+
+    const canonSmis = testCases.map((tc) => standardizeMolecule(tc.smi).canonicalSmiles);
+    const flat = new Float32Array(canonSmis.length * FEATURE_DIM);
+    canonSmis.forEach((s, i) => flat.set(featurizeSmiles(s)!, i * FEATURE_DIM));
+
+    const out = await sess.run({ features: new ort.Tensor('float32', flat, [canonSmis.length, FEATURE_DIM]) });
+    const mean = out.mean_preds.data as Float32Array;
+    const std = out.std_preds.data as Float32Array;
+    const nTasks = meta.tasks.length;
+
+    try {
+      setMlEngineEnabled(true);
+      for (let i = 0; i < canonSmis.length; i++) {
+        const epMap: Record<string, { value: number; std: number; confidence: 'high' | 'medium' | 'low' }> = {};
+        for (let ti = 0; ti < nTasks; ti++) {
+          epMap[meta.tasks[ti].uiKey] = {
+            value: Number(mean[i * nTasks + ti]),
+            std: Number(std[i * nTasks + ti]),
+            confidence: 'high',
+          };
+        }
+        setCachedMlPredictionForTest(canonSmis[i], { smiles: canonSmis[i], endpoints: epMap, inferenceMs: 2.5 }, meta);
+      }
+
+      const cafRep = predictADME(testCases[0].smi, 'Caffeine', 'cns', 7.4);
+      const nitRep = predictADME(testCases[1].smi, 'Nitro-Aniline', 'oral', 7.4);
+      const tenRep = predictADME(testCases[2].smi, 'Tenofovir', 'oral', 7.4);
+      const tdfRep = predictADME(testCases[3].smi, 'TDF', 'oral', 7.4);
+
+      expect(cafRep.engineMode).toBe('onnx-ml');
+      expect(Object.keys(cafRep.endpoints).length).toBe(18);
+      expect(cafRep.endpoints.cyp1a2_inh.isMl).toBe(true);
+      expect(cafRep.endpoints.cyp2c19_inh.isMl).toBe(true);
+      expect(cafRep.endpoints.clintox.isMl).toBe(true);
+      expect(cafRep.endpoints.bbb.value).toBeGreaterThan(0.8);
+      expect(nitRep.endpoints.ames.value).toBeGreaterThan(0.7);
+      expect(tdfRep.endpoints.caco2.value).toBeGreaterThan(tenRep.endpoints.caco2.value + 0.5);
+      expect(tdfRep.endpoints.hia.value).toBeGreaterThan(tenRep.endpoints.hia.value + 0.25);
+
+      // Toggle off -> cleanly returns QSAR mode
+      setMlEngineEnabled(false);
+      const qsarRep = predictADME(testCases[0].smi, 'Caffeine', 'cns', 7.4);
+      expect(qsarRep.engineMode).toBe('qsar');
+      expect(qsarRep.endpoints.bbb.isMl).toBe(false);
+    } finally {
+      clearMlPredictionCache();
+      setMlEngineEnabled(true);
+    }
+  }, 20000);
 });
+
 
 

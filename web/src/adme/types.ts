@@ -142,6 +142,12 @@ export interface ADMEEndpointResult {
   status: 'pass' | 'warn' | 'fail';
   idealRange: string;
   source: string;
+  isMl?: boolean;
+  uncertainty?: number;
+  confidence?: 'high' | 'medium' | 'low';
+  oodNote?: string;
+  tdcTask?: string;
+  testMetricLabel?: string;
 }
 
 export interface DiagnosticIssue {
@@ -157,6 +163,8 @@ export interface ADMEReport {
   name: string;
   smiles: string;
   tpp: TargetProfilePreset;
+  engineMode: 'onnx-ml' | 'qsar';
+  mlInferenceMs?: number;
   physchem: PhysChemProperties;
   endpoints: Record<string, ADMEEndpointResult>;
   issues: DiagnosticIssue[];
